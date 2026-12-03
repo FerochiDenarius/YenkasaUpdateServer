@@ -3,6 +3,7 @@ import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { setTimeout as wait } from 'node:timers/promises';
 import { join } from 'node:path';
 import { downloadUpdate } from './download-update.mjs';
 
@@ -21,12 +22,20 @@ assert.ok(health.ok);
 assert.deepEqual(await health.json(), { ok: true, environment: 'staging' });
 
 async function admin(path, status, body) {
-  const response = await fetch(new URL('/v1/admin/' + path, base), {
-    method: 'POST', redirect: 'error',
-    headers: { Authorization: 'Bearer ' + UPDATE_ADMIN_TOKEN, 'Content-Type': 'application/json' },
-    body: body && JSON.stringify(body),
-  });
-  assert.ok(status.includes(response.status), 'Unexpected admin HTTP status: ' + response.status);
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(new URL('/v1/admin/' + path, base), {
+      method: 'POST', redirect: 'error',
+      headers: { Authorization: 'Bearer ' + UPDATE_ADMIN_TOKEN, 'Content-Type': 'application/json' },
+      body: body && JSON.stringify(body),
+    });
+    await response.body?.cancel();
+    if (path === 'targets' && response.status === 401 && attempt < 8) {
+      await wait(2500);
+      continue;
+    }
+    assert.ok(status.includes(response.status), 'Unexpected admin HTTP status: ' + response.status);
+    return;
+  }
 }
 
 try {
