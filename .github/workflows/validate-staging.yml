@@ -1,0 +1,80 @@
+name: Validate signed staging releases
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-server-staging-deploy
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      UPDATE_D1_ID: ${{ vars.UPDATE_D1_ID }}
+      UPDATE_D1_NAME: ${{ vars.UPDATE_D1_NAME }}
+      UPDATE_R2_BUCKET: ${{ vars.UPDATE_R2_BUCKET }}
+      UPDATE_ENVIRONMENT: staging
+      UPDATE_URL: https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev
+      UPDATE_SIGNING_KEY_ID: yenkasa-staging-2026-12-r2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm test
+      - name: Verify replacement key and prepare staging configuration
+        env:
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          export UPDATE_PUBLIC_KEYS="$(node --input-type=module <<'JS'
+          import { createPrivateKey, createPublicKey } from 'node:crypto';
+          const key = createPublicKey(createPrivateKey(process.env.UPDATE_SIGNING_PRIVATE_KEY));
+          const encoded = key.export({ type: 'spki', format: 'der' }).toString('base64');
+          if (encoded !== 'MCowBQYDK2VwAyEAN3+I57MGlCEHv5rcfTItu8cBy/DqhepyVg/+m/qfMSQ=') {
+            throw new Error('GitHub staging secret does not match the replacement key');
+          }
+          console.log(JSON.stringify({ [process.env.UPDATE_SIGNING_KEY_ID]: encoded }));
+          JS
+          )"
+          node scripts/configure-deploy.mjs staging
+      - run: npx --yes wrangler@4 deploy --config wrangler.deploy.json --env staging
+      - name: Prepare isolated validation credentials
+        run: |
+          set -euo pipefail
+          existing="$(npx --yes wrangler@4 secret list --config wrangler.deploy.json --env staging --format json)"
+          if jq -e 'any(.[]; .name == "ADMIN_TOKEN" or .name == "PUBLISH_TOKEN")' <<< "$existing" >/dev/null; then
+            echo "Existing Worker credentials must be preserved."
+            exit 1
+          fi
+          admin="$(openssl rand -hex 32)"
+          publisher="$(openssl rand -hex 32)"
+          echo "::add-mask::$admin"
+          echo "::add-mask::$publisher"
+          {
+            echo "UPDATE_ADMIN_TOKEN=$admin"
+            echo "UPDATE_PUBLISH_TOKEN=$publisher"
+            echo "CLEAN_VALIDATION_CREDENTIALS=yes"
+          } >> "$GITHUB_ENV"
+          jq -n --arg admin "$admin" --arg publisher "$publisher" '{ADMIN_TOKEN:$admin,PUBLISH_TOKEN:$publisher}' |
+            npx --yes wrangler@4 secret bulk --config wrangler.deploy.json --env staging
+      - name: Publish, verify and withdraw staging fixtures
+        env:
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+        run: node scripts/validate-staging.mjs
+      - name: Remove temporary Worker credentials
+        if: always() && env.CLEAN_VALIDATION_CREDENTIALS == 'yes'
+        run: |
+          result=0
+          for name in PUBLISH_TOKEN ADMIN_TOKEN; do
+            npx --yes wrangler@4 secret delete "$name" --config wrangler.deploy.json --env staging || result=1
+          done
+          exit "$result"
