@@ -1,0 +1,76 @@
+name: Publish Windows update to staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft_tag:
+        description: GitHub draft release tag containing the installer
+        required: true
+        type: string
+      installed_version:
+        description: Version the installer requires
+        required: true
+        type: string
+      version:
+        description: New Business Suite version
+        required: true
+        type: string
+      sha256:
+        description: Expected SHA-256 of the reviewed installer
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: business-suite-windows-staging-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify draft release and installer
+        id: installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_TAG: ${{ inputs.draft_tag }}
+          INSTALLED_VERSION: ${{ inputs.installed_version }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+          [[ "$INSTALLED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$EXPECTED_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
+          test "$(gh release view "$DRAFT_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          file="YenkasaBusinessSuite-StagingUpgrade-${INSTALLED_VERSION}-to-${VERSION}-x64.exe"
+          mkdir -p release
+          gh release download "$DRAFT_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir release
+          printf '%s  %s\n' "${EXPECTED_SHA256,,}" "release/$file" | sha256sum --check --strict
+          printf 'path=release/%s\n' "$file" >> "$GITHUB_OUTPUT"
+      - name: Sign and publish to staging
+        env:
+          UPDATE_URL: https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev
+          UPDATE_ENVIRONMENT: staging
+          UPDATE_SIGNING_KEY_ID: yenkasa-staging-2026-12-r2
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+          UPDATE_PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
+          INSTALLER: ${{ steps.installer.outputs.path }}
+          VERSION: ${{ inputs.version }}
+          INSTALLED_VERSION: ${{ inputs.installed_version }}
+        run: |
+          set -euo pipefail
+          node scripts/publish.mjs "$INSTALLER" business-suite '' "$VERSION" beta windows x64 ''
+          curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" \
+            --data-urlencode application=business-suite --data-urlencode "version=$INSTALLED_VERSION" \
+            --data-urlencode channel=beta --data-urlencode os=windows --data-urlencode arch=x64 \
+            | jq -e --arg version "$VERSION" '.update.manifest.version == $version'
