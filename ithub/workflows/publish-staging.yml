@@ -1,0 +1,78 @@
+name: Publish Yenkasa release to staging
+
+on:
+  workflow_call:
+    inputs:
+      update_server_ref:
+        type: string
+        required: true
+      artifact:
+        type: string
+        required: true
+      file:
+        type: string
+        required: true
+      application:
+        type: string
+        required: true
+      industry:
+        type: string
+        default: ''
+      version:
+        type: string
+        required: true
+      channel:
+        type: string
+        default: beta
+      os:
+        type: string
+        required: true
+      arch:
+        type: string
+        required: true
+      minimum_core_version:
+        type: string
+        default: ''
+    secrets:
+      UPDATE_PUBLISH_TOKEN:
+        required: true
+      UPDATE_SIGNING_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: FerochiDenarius/YenkasaUpdateServer
+          ref: ${{ inputs.update_server_ref }}
+          path: update-server
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: release
+      - name: Sign and publish artifact
+        env:
+          UPDATE_URL: ${{ vars.UPDATE_URL }}
+          UPDATE_ENVIRONMENT: staging
+          UPDATE_SIGNING_KEY_ID: ${{ vars.UPDATE_SIGNING_KEY_ID }}
+          UPDATE_PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+          FILE: ${{ inputs.file }}
+          APPLICATION: ${{ inputs.application }}
+          INDUSTRY: ${{ inputs.industry }}
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          TARGET_OS: ${{ inputs.os }}
+          TARGET_ARCH: ${{ inputs.arch }}
+          MINIMUM_CORE_VERSION: ${{ inputs.minimum_core_version }}
+        run: |
+          node update-server/scripts/publish.mjs "release/$FILE" "$APPLICATION" "$INDUSTRY" "$VERSION" "$CHANNEL" "$TARGET_OS" "$TARGET_ARCH" "$MINIMUM_CORE_VERSION"

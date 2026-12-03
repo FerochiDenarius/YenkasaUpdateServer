@@ -1,0 +1,36 @@
+{
+  "name": "yenkasa-update-server-local",
+  "main": "src/index.mjs",
+  "compatibility_date": "2025-11-28",
+  "workers_dev": false,
+  "vars": { "ENVIRONMENT": "local" },
+  "d1_databases": [
+    { "binding": "RELEASES", "database_name": "yenkasa-updates-local", "database_id": "00000000-0000-4000-8000-000000000001" }
+  ],
+  "r2_buckets": [
+    { "binding": "PACKAGES", "bucket_name": "yenkasa-updates-local" }
+  ],
+  "env": {
+    "staging": {
+      "name": "yenkasa-update-server-staging",
+      "workers_dev": true,
+      "vars": { "ENVIRONMENT": "staging" },
+      "d1_databases": [
+        { "binding": "RELEASES", "database_name": "yenkasa-updates-staging", "database_id": "00000000-0000-4000-8000-000000000002" }
+      ],
+      "r2_buckets": [
+        { "binding": "PACKAGES", "bucket_name": "yenkasa-updates-staging" }
+      ]
+    },
+    "production": {
+      "name": "yenkasa-update-server",
+      "vars": { "ENVIRONMENT": "production" },
+      "d1_databases": [
+        { "binding": "RELEASES", "database_name": "yenkasa-updates-production", "database_id": "00000000-0000-4000-8000-000000000003" }
+      ],
+      "r2_buckets": [
+        { "binding": "PACKAGES", "bucket_name": "yenkasa-updates-production" }
+      ]
+    }
+  }
+}
