@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { downloadUpdate } from './download-update.mjs';
@@ -49,17 +49,23 @@ try {
     const id = output.match(/^Published ([a-f0-9]{32})/m)?.[1];
     assert.ok(id);
     try {
+      const interruption = new AbortController();
+      await assert.rejects(downloadUpdate({
+        baseUrl: base.href, target, keys, directory, signal: interruption.signal,
+        onProgress: () => interruption.abort(),
+      }), { name: 'AbortError' });
+      assert.ok(!(await readdir(directory)).some(name => name.endsWith('.partial')));
       const downloaded = await downloadUpdate({ baseUrl: base.href, target, keys, directory });
       assert.equal(downloaded?.manifest.id, id);
       assert.deepEqual(await readFile(downloaded.path), contents);
       const wrongTarget = industry ? { ...target, coreVersion: '1.0.0' } : { ...target, channel: 'stable' };
       assert.equal(await downloadUpdate({ baseUrl: base.href, target: wrongTarget, keys, directory }), null);
     } finally {
-      await admin('releases/' + id + '/withdraw', [200]);
+      await admin('releases/' + id + (industry ? '/revoke' : '/withdraw'), [200]);
     }
     const withdrawn = await fetch(new URL('/v1/packages/' + id, base), { redirect: 'error' });
     assert.equal(withdrawn.status, 404);
-    console.log('Verified signed publication, download, compatibility and withdrawal for ' + [os, arch, industry].join(' ').trim());
+    console.log('Verified publication, interrupted download recovery, compatibility and withdrawal or revocation for ' + [os, arch, industry].join(' ').trim());
   }
 } finally {
   await rm(directory, { recursive: true, force: true });

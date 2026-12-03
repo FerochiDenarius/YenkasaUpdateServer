@@ -6,7 +6,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { canonicalJson, compare, platform, sha256, version } from '../src/protocol.mjs';
 
-export async function downloadUpdate({ baseUrl, target, keys, directory, signal }) {
+export async function checkUpdate({ baseUrl, target, keys, signal }) {
   const base = new URL(baseUrl);
   if (base.protocol !== 'https:') throw new Error('Update service requires HTTPS');
   const check = new URL('/v1/check', base);
@@ -33,7 +33,13 @@ export async function downloadUpdate({ baseUrl, target, keys, directory, signal 
       !/^[a-f0-9]{32}$/.test(m.id) || !sha256.test(m.sha256) ||
       !/^[A-Za-z0-9][A-Za-z0-9._-]{0,139}$/.test(m.filename) ||
       !Number.isSafeInteger(m.size) || m.size < 1) throw new Error('Incompatible update');
-  const packageResponse = await fetch(new URL('/v1/packages/' + m.id, base), { redirect: 'error', signal });
+  return m;
+}
+
+export async function downloadUpdate({ baseUrl, target, keys, directory, signal, onProgress, onVerifying }) {
+  const m = await checkUpdate({ baseUrl, target, keys, signal });
+  if (!m) return null;
+  const packageResponse = await fetch(new URL('/v1/packages/' + m.id, baseUrl), { redirect: 'error', signal });
   if (!packageResponse.ok || !packageResponse.body) throw new Error('Update download failed');
   const finalPath = join(directory, m.id + '-' + m.filename);
   const temporaryPath = finalPath + '.' + randomUUID() + '.partial';
@@ -44,11 +50,18 @@ export async function downloadUpdate({ baseUrl, target, keys, directory, signal 
       length += chunk.length;
       if (length > m.size) return callback(new Error('Update exceeds signed size'));
       hash.update(chunk);
+      try {
+        onProgress?.({ received: length, total: m.size });
+      } catch (error) {
+        return callback(error);
+      }
       callback(null, chunk);
     },
   });
   try {
     await pipeline(Readable.fromWeb(packageResponse.body), digest, createWriteStream(temporaryPath, { flags: 'wx', mode: 0o600 }), { signal });
+    onVerifying?.();
+    signal?.throwIfAborted();
     if (length !== m.size || hash.digest('hex') !== m.sha256) throw new Error('Update checksum mismatch');
     await rename(temporaryPath, finalPath);
     return { path: finalPath, manifest: m };
