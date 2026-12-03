@@ -28,17 +28,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  collect:
+    permissions:
+      contents: write
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: staging
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
       - name: Verify draft release and installer
-        id: installer
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT_TAG: ${{ inputs.draft_tag }}
@@ -51,12 +47,35 @@ jobs:
           [[ "$INSTALLED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$EXPECTED_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
-          test "$(gh release view "$DRAFT_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
           file="YenkasaBusinessSuite-StagingUpgrade-${INSTALLED_VERSION}-to-${VERSION}-x64.exe"
+          asset_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
+            jq -er --arg tag "$DRAFT_TAG" --arg file "$file" --arg name "Windows v$VERSION staging installer" -s '
+            [ .[][] | select(.draft and (.tag_name == $tag or .name == $name))
+              | .assets[] | select(.name == $file) | .id ]
+            | if length == 1 then .[0] else error("Expected exactly one matching draft installer") end')
           mkdir -p release
-          gh release download "$DRAFT_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir release
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "release/$file"
           printf '%s  %s\n' "${EXPECTED_SHA256,,}" "release/$file" | sha256sum --check --strict
-          printf 'path=release/%s\n' "$file" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-windows-installer
+          path: release/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: collect
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-windows-installer
+          path: release
       - name: Sign and publish to staging
         env:
           UPDATE_URL: https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev
@@ -64,12 +83,12 @@ jobs:
           UPDATE_SIGNING_KEY_ID: yenkasa-staging-2026-12-r2
           UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
           UPDATE_PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
-          INSTALLER: ${{ steps.installer.outputs.path }}
           VERSION: ${{ inputs.version }}
           INSTALLED_VERSION: ${{ inputs.installed_version }}
         run: |
           set -euo pipefail
-          node scripts/publish.mjs "$INSTALLER" business-suite '' "$VERSION" beta windows x64 ''
+          installer="release/YenkasaBusinessSuite-StagingUpgrade-${INSTALLED_VERSION}-to-${VERSION}-x64.exe"
+          node scripts/publish.mjs "$installer" business-suite '' "$VERSION" beta windows x64 ''
           curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" \
             --data-urlencode application=business-suite --data-urlencode "version=$INSTALLED_VERSION" \
             --data-urlencode channel=beta --data-urlencode os=windows --data-urlencode arch=x64 \
