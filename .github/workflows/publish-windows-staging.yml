@@ -15,6 +15,11 @@ on:
         description: New Business Suite version
         required: true
         type: string
+      installer_filename:
+        description: Signed installer filename (blank uses legacy upgrade installer)
+        required: false
+        type: string
+        default: ''
       sha256:
         description: Expected SHA-256 of the reviewed installer
         required: true
@@ -31,7 +36,7 @@ jobs:
   collect:
     permissions:
       contents: write
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev/electron-updater-compatibility'
     runs-on: ubuntu-latest
     steps:
       - name: Verify draft release and installer
@@ -40,6 +45,7 @@ jobs:
           DRAFT_TAG: ${{ inputs.draft_tag }}
           INSTALLED_VERSION: ${{ inputs.installed_version }}
           VERSION: ${{ inputs.version }}
+          INSTALLER_FILENAME: ${{ inputs.installer_filename }}
           EXPECTED_SHA256: ${{ inputs.sha256 }}
         run: |
           set -euo pipefail
@@ -47,21 +53,26 @@ jobs:
           [[ "$INSTALLED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$EXPECTED_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
-          file="YenkasaBusinessSuite-StagingUpgrade-${INSTALLED_VERSION}-to-${VERSION}-x64.exe"
+          legacy="YenkasaBusinessSuite-StagingUpgrade-${INSTALLED_VERSION}-to-${VERSION}-x64.exe"
+          file="${INSTALLER_FILENAME:-$legacy}"
+          [[ "$file" == "$legacy" || "$file" == "YenkasaBusinessSuite-${VERSION}-x64.exe" ]]
           asset_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
             jq -er --arg tag "$DRAFT_TAG" --arg file "$file" --arg name "Windows v$VERSION staging installer" -s '
-            [ .[][] | select(.draft and (.tag_name == $tag or .name == $name))
+            [ .[][] | select(.draft and .tag_name == $tag)
               | .assets[] | select(.name == $file) | .id ]
             | if length == 1 then .[0] else error("Expected exactly one matching draft installer") end')
           blockmap_file="$file.blockmap"
           blockmap_asset_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
             jq -r --arg tag "$DRAFT_TAG" --arg blockmap "$blockmap_file" --arg name "Windows v$VERSION staging installer" -s '
-            [ .[][] | select(.draft and (.tag_name == $tag or .name == $name))
+            [ .[][] | select(.draft and .tag_name == $tag)
               | .assets[] | select(.name == $blockmap) | .id ]
             | if length > 1 then error("Expected at most one matching draft blockmap") else .[0] // "" end')
           mkdir -p release
           gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "release/$file"
           printf '%s  %s\n' "${EXPECTED_SHA256,,}" "release/$file" | sha256sum --check --strict
+          if [[ "$file" != "$legacy" && -z "$blockmap_asset_id" ]]; then
+            echo "Missing Electron Updater blockmap" >&2; exit 1
+          fi
           if [[ -n "$blockmap_asset_id" ]]; then
             gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$blockmap_asset_id" > "release/$blockmap_file"
           fi
@@ -88,6 +99,7 @@ jobs:
       - name: Sign and publish to staging
         env:
           UPDATE_URL: https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev
+          INSTALLER_FILENAME: ${{ inputs.installer_filename }}
           UPDATE_ENVIRONMENT: staging
           UPDATE_SIGNING_KEY_ID: yenkasa-staging-2026-12-r2
           UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
@@ -96,7 +108,10 @@ jobs:
           INSTALLED_VERSION: ${{ inputs.installed_version }}
         run: |
           set -euo pipefail
-          installer="release/YenkasaBusinessSuite-StagingUpgrade-${INSTALLED_VERSION}-to-${VERSION}-x64.exe"
+          legacy="YenkasaBusinessSuite-StagingUpgrade-${INSTALLED_VERSION}-to-${VERSION}-x64.exe"
+          file="${INSTALLER_FILENAME:-$legacy}"
+          [[ "$file" == "$legacy" || "$file" == "YenkasaBusinessSuite-${VERSION}-x64.exe" ]]
+          installer="release/$file"
           node scripts/publish.mjs "$installer" business-suite '' "$VERSION" beta windows x64 ''
           curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" \
             --data-urlencode application=business-suite --data-urlencode "version=$INSTALLED_VERSION" \
