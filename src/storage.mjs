@@ -1,5 +1,13 @@
 import { maxParts, partSize } from './protocol.mjs';
 
+export function objectKey(manifest) {
+  return 'releases/' + manifest.id + '/' + manifest.sha256;
+}
+
+export function blockmapKey(manifest) {
+  return objectKey(manifest) + '.blockmap';
+}
+
 export function partKey(objectKey, offset) {
   return 'upload-parts/' + objectKey + '/' + offset;
 }

@@ -53,13 +53,22 @@ jobs:
             [ .[][] | select(.draft and (.tag_name == $tag or .name == $name))
               | .assets[] | select(.name == $file) | .id ]
             | if length == 1 then .[0] else error("Expected exactly one matching draft installer") end')
+          blockmap_file="$file.blockmap"
+          blockmap_asset_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
+            jq -r --arg tag "$DRAFT_TAG" --arg blockmap "$blockmap_file" --arg name "Windows v$VERSION staging installer" -s '
+            [ .[][] | select(.draft and (.tag_name == $tag or .name == $name))
+              | .assets[] | select(.name == $blockmap) | .id ]
+            | if length > 1 then error("Expected at most one matching draft blockmap") else .[0] // "" end')
           mkdir -p release
           gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "release/$file"
           printf '%s  %s\n' "${EXPECTED_SHA256,,}" "release/$file" | sha256sum --check --strict
+          if [[ -n "$blockmap_asset_id" ]]; then
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$blockmap_asset_id" > "release/$blockmap_file"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: verified-windows-installer
-          path: release/*.exe
+          path: release/*
           if-no-files-found: error
           retention-days: 1
 

@@ -1,6 +1,6 @@
 import { createHash, createPrivateKey, sign } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { canonicalJson, partSize } from '../src/protocol.mjs';
 
@@ -15,11 +15,18 @@ if (url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === 
 if (!['true', 'false'].includes(UPDATE_MANDATORY)) throw new Error('Invalid UPDATE_MANDATORY');
 
 const hash = createHash('sha256');
-for await (const chunk of createReadStream(file)) hash.update(chunk);
+const sha512Hash = createHash('sha512');
+for await (const chunk of createReadStream(file)) {
+  hash.update(chunk);
+  sha512Hash.update(chunk);
+}
+const sha256Hex = hash.digest('hex');
+const sha512Base64 = sha512Hash.digest('base64');
 const manifest = {
   schemaVersion: 1, environment: UPDATE_ENVIRONMENT, application, industry, version, channel, os, arch,
   minimumCoreVersion: minimumCoreVersion || null, mandatorySecurityUpdate: UPDATE_MANDATORY === 'true',
-  notes: UPDATE_NOTES, filename: basename(file), size: (await stat(file)).size, sha256: hash.digest('hex'),
+  notes: UPDATE_NOTES, filename: basename(file), size: (await stat(file)).size,
+  sha256: sha256Hex, sha512: sha512Base64,
 };
 manifest.id = createHash('sha256').update(canonicalJson(manifest)).digest('hex').slice(0, 32);
 const signature = {
@@ -40,11 +47,28 @@ const release = await send('', 'POST', {
   headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ manifest, signature }),
 });
 if (release.state === 'draft') {
+  let blockmap;
+  try {
+    const data = await readFile(file + '.blockmap');
+    if (data.length < 1 || data.length > 8 * 1024 * 1024) throw new Error('Invalid blockmap size');
+    blockmap = { data, sha256: createHash('sha256').update(data).digest('hex') };
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
   for (let offset = 0; offset < manifest.size; offset += partSize) {
     const length = Math.min(partSize, manifest.size - offset);
     await send('/' + manifest.id + '/parts/' + offset, 'PUT', {
       headers: { 'Content-Length': String(length) },
       body: createReadStream(file, { start: offset, end: offset + length - 1 }), duplex: 'half',
+    });
+  }
+  if (blockmap) {
+    await send('/' + manifest.id + '/blockmap', 'PUT', {
+      headers: {
+        'Content-Length': String(blockmap.data.length),
+        'X-Blockmap-SHA256': blockmap.sha256,
+      },
+      body: blockmap.data,
     });
   }
   await send('/' + manifest.id + '/publish', 'POST');

@@ -15,7 +15,7 @@ test('SemVer ordering covers prerelease ordering and stable precedence', () => {
 
 test('signed release lifecycle, compatibility, isolation and interrupted upload recovery', async () => {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0001_releases.sql', '0002_developer_console.sql']) {
+  for (const file of ['0001_releases.sql', '0002_developer_console.sql', '0003_electron_updater.sql']) {
     db.exec(readFileSync(new URL('../migrations/' + file, import.meta.url), 'utf8'));
   }
   const objects = new Map();
@@ -41,12 +41,21 @@ test('signed release lifecycle, compatibility, isolation and interrupted upload 
         const bytes = await new Response(stream).arrayBuffer();
         const digest = createHash('sha256').update(Buffer.from(bytes)).digest('hex');
         if (options.sha256 && options.sha256 !== digest) throw new Error('Checksum mismatch');
-        objects.set(key, { bytes, size: bytes.byteLength, checksums: { sha256: Buffer.from(digest, 'hex') } });
+        const stored = {
+          bytes, size: bytes.byteLength, checksums: { sha256: Buffer.from(digest, 'hex') },
+          customMetadata: options.customMetadata,
+        };
+        objects.set(key, stored);
+        return stored;
       },
       async head(key) { return objects.get(key); },
-      async get(key) {
+      async get(key, options = {}) {
         const item = objects.get(key);
-        return item && { ...item, body: new Response(item.bytes).body };
+        if (!item) return null;
+        const bytes = options.range
+          ? item.bytes.slice(options.range.offset, options.range.offset + options.range.length)
+          : item.bytes;
+        return { ...item, body: new Response(bytes).body };
       },
     },
   };
@@ -89,4 +98,67 @@ test('signed release lifecycle, compatibility, isolation and interrupted upload 
   assert.equal((await call(download)).status, 404);
   assert.deepEqual(db.prepare('SELECT new_state FROM release_audit ORDER BY id').all().map(row => row.new_state),
     ['draft', 'published', 'withdrawn']);
+
+  const coreBytes = Buffer.from('synthetic signed Windows installer');
+  const coreManifest = {
+    schemaVersion: 1, id: 'b'.repeat(32), environment: 'staging', application: 'business-suite',
+    industry: '', version: '3.0.0', channel: 'beta', os: 'windows', arch: 'x64',
+    minimumCoreVersion: null, mandatorySecurityUpdate: false, notes: 'Synthetic feed notes',
+    filename: 'YenkasaBusinessSuite-3.0.0-x64.exe', size: coreBytes.length,
+    sha256: createHash('sha256').update(coreBytes).digest('hex'),
+    sha512: createHash('sha512').update(coreBytes).digest('base64'),
+  };
+  const coreEnvelopeFor = value => ({
+    manifest: value,
+    signature: { algorithm: 'Ed25519', keyId: 'test',
+      value: sign(null, Buffer.from(canonicalJson(value)), keys.privateKey).toString('base64') },
+  });
+  assert.equal((await call(root, 'POST', JSON.stringify(coreEnvelopeFor({
+    ...coreManifest, sha512: 'not-base64',
+  })), env.PUBLISH_TOKEN)).status, 400);
+  const coreEnvelope = coreEnvelopeFor(coreManifest);
+  assert.equal((await call(root, 'POST', JSON.stringify(coreEnvelope), env.PUBLISH_TOKEN)).status, 201);
+  const coreRelease = root + '/' + coreManifest.id;
+  assert.equal((await call(coreRelease + '/parts/0', 'PUT', coreBytes, env.PUBLISH_TOKEN,
+    { 'Content-Length': String(coreBytes.length) })).status, 200);
+  const blockmap = Buffer.from('synthetic blockmap');
+  const blockmapSha256 = createHash('sha256').update(blockmap).digest('hex');
+  assert.equal((await call(coreRelease + '/blockmap', 'PUT', blockmap, env.PUBLISH_TOKEN, {
+    'Content-Length': String(blockmap.length), 'X-Blockmap-SHA256': blockmapSha256,
+  })).status, 200);
+  assert.equal((await call(coreRelease + '/publish', 'POST', undefined, env.PUBLISH_TOKEN)).status, 200);
+  assert.equal(db.prepare('SELECT sha512 FROM releases WHERE id=?').get(coreManifest.id).sha512, coreManifest.sha512);
+
+  const feedPath = '/v1/electron-updater/windows/x64/beta.yml';
+  const feedResponse = await call(feedPath);
+  assert.equal(feedResponse.status, 200);
+  assert.match(feedResponse.headers.get('Content-Type'), /application\/x-yaml/);
+  const feed = await feedResponse.text();
+  const headFeed = await call(feedPath, 'HEAD');
+  assert.equal(headFeed.status, 200);
+  assert.ok(Number(headFeed.headers.get('Content-Length')) > 0);
+  assert.equal(await headFeed.text(), '');
+  assert.equal((await call(feedPath, 'POST')).status, 404);
+  assert.ok(feed.includes('version: ' + coreManifest.version));
+  assert.ok(feed.includes('url: ' + coreManifest.filename));
+  assert.ok(feed.includes('sha512: ' + coreManifest.sha512));
+  assert.ok(feed.includes('releaseNotes: ' + JSON.stringify(coreManifest.notes)));
+
+  const assetPath = '/v1/electron-updater/windows/x64/' + coreManifest.filename;
+  assert.equal(await (await call(assetPath)).text(), coreBytes.toString());
+  const range = await call(assetPath, 'GET', undefined, undefined, { Range: 'bytes=2-8' });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get('Content-Range'), `bytes 2-8/${coreBytes.length}`);
+  assert.equal(await range.text(), coreBytes.subarray(2, 9).toString());
+  assert.equal((await call(assetPath, 'GET', undefined, undefined, { Range: 'bytes=0-1,4-5' })).status, 416);
+  assert.equal(await (await call(assetPath + '.blockmap')).text(), blockmap.toString());
+
+  const coreCheck = await (await call(
+    '/v1/check?application=business-suite&os=windows&arch=x64&version=2.0.0&channel=beta',
+  )).json();
+  assert.equal(coreCheck.update.manifest.sha512, coreManifest.sha512);
+  assert.equal((await call('/v1/admin/releases/' + coreManifest.id + '/withdraw',
+    'POST', undefined, env.ADMIN_TOKEN)).status, 200);
+  assert.equal((await call(feedPath)).status, 404);
+  assert.equal((await call(assetPath)).status, 404);
 });

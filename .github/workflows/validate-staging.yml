@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   validate:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev/electron-updater-compatibility'
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -46,6 +46,7 @@ jobs:
           JS
           )"
           node scripts/configure-deploy.mjs staging
+      - run: npx --yes wrangler@4 d1 migrations apply RELEASES --config wrangler.deploy.json --env staging --remote
       - run: npx --yes wrangler@4 deploy --config wrangler.deploy.json --env staging
       - name: Prepare isolated validation credentials
         run: |

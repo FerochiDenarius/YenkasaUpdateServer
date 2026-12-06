@@ -1,5 +1,6 @@
-import { assemble, partKey } from './storage.mjs';
-import { canonicalJson, compare, platform, sha256, slug, version, maxParts, partSize } from './protocol.mjs';
+import { assemble, blockmapKey, objectKey, partKey } from './storage.mjs';
+import { canonicalJson, compare, platform, sha256, slug, validSha512, version, maxParts, partSize } from './protocol.mjs';
+import { handleEu } from './eu.mjs';
 
 const encoder = new TextEncoder();
 const noCache = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -46,10 +47,6 @@ async function authorize(request, secret) {
   if (difference) fail('Unauthorized', 401);
 }
 
-function objectKey(manifest) {
-  return 'releases/' + manifest.id + '/' + manifest.sha256;
-}
-
 async function validateEnvelope(envelope, env) {
   const m = envelope?.manifest;
   const s = envelope?.signature;
@@ -65,6 +62,7 @@ async function validateEnvelope(envelope, env) {
       typeof m.mandatorySecurityUpdate !== 'boolean' ||
       typeof m.notes !== 'string' || m.notes.length > 8000 ||
       typeof m.sha256 !== 'string' || !sha256.test(m.sha256) ||
+      (m.sha512 !== undefined && !validSha512(m.sha512)) ||
       typeof m.filename !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,139}$/.test(m.filename) ||
       !m.filename.endsWith(suffix) || !Number.isSafeInteger(m.size) || m.size < 1 ||
       m.size > maxParts * partSize || s?.algorithm !== 'Ed25519' ||
@@ -127,6 +125,8 @@ async function handle(request, env) {
     return json({ ok: true, environment: env.ENVIRONMENT });
   }
   if (method === 'GET' && path === '/v1/check') return check(url, db);
+  const electronUpdater = await handleEu(request, url, db, env);
+  if (electronUpdater) return electronUpdater;
   if (method === 'POST' && path === '/v1/admin/targets') {
     await authorize(request, env.ADMIN_TOKEN);
     const target = await bodyJson(request);
@@ -148,9 +148,9 @@ async function handle(request, env) {
     const { keyId, value } = envelope.signature;
     const now = new Date().toISOString();
     const created = await db.prepare(
-      "INSERT INTO releases (id,application,industry,version,channel,os,arch,manifest,key_id,signature,released_at,state_changed_at,actor) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'publisher' WHERE EXISTS (SELECT 1 FROM targets WHERE application=? AND industry=?) ON CONFLICT DO NOTHING"
+        "INSERT INTO releases (id,application,industry,version,channel,os,arch,manifest,key_id,signature,sha512,released_at,state_changed_at,actor) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,'publisher' WHERE EXISTS (SELECT 1 FROM targets WHERE application=? AND industry=?) ON CONFLICT DO NOTHING"
     ).bind(m.id, m.application, m.industry, m.version, m.channel, m.os, m.arch,
-      canonicalJson(m), keyId, value, now, now, m.application, m.industry).run();
+        canonicalJson(m), keyId, value, m.sha512 ?? null, now, now, m.application, m.industry).run();
     if (!created.meta.changes) {
       const existing = await db.prepare('SELECT * FROM releases WHERE id=?').bind(m.id).first();
       if (existing?.manifest === canonicalJson(m) && existing.key_id === keyId && existing.signature === value) {
@@ -161,7 +161,7 @@ async function handle(request, env) {
     return json({ id: m.id, state: 'draft' }, 201);
   }
   const download = /^\/v1\/packages\/([a-f0-9]{32})$/.exec(path);
-  const publishing = /^\/v1\/publish\/releases\/([a-f0-9]{32})\/(package|publish|parts\/([0-9]{1,9}))$/.exec(path);
+  const publishing = /^\/v1\/publish\/releases\/([a-f0-9]{32})\/(package|publish|blockmap|parts\/([0-9]{1,9}))$/.exec(path);
   const admin = /^\/v1\/admin\/releases\/([a-f0-9]{32})\/(withdraw|revoke)$/.exec(path);
   const operation = publishing ?? admin;
   if (download && ['GET', 'HEAD'].includes(method)) {
@@ -176,7 +176,7 @@ async function handle(request, env) {
       'Content-Disposition': 'attachment; filename="' + manifest.filename + '"',
     } });
   }
-  if (!operation || method !== ((operation[2] === 'package' || operation[3]) ? 'PUT' : 'POST')) fail('Not found', 404);
+  if (!operation || method !== ((operation[2] === 'package' || operation[2] === 'blockmap' || operation[3]) ? 'PUT' : 'POST')) fail('Not found', 404);
   await authorize(request, admin ? env.ADMIN_TOKEN : env.PUBLISH_TOKEN);
   const [, id, action] = operation;
   const row = await db.prepare('SELECT * FROM releases WHERE id=?').bind(id).first();
@@ -203,6 +203,29 @@ async function handle(request, env) {
     });
     return json({ id });
   }
+  if (action === 'blockmap') {
+    if (row.state !== 'draft') fail('Release is not a draft', 409);
+    const size = Number(request.headers.get('Content-Length'));
+    const digest = request.headers.get('X-Blockmap-SHA256') ?? '';
+    if (!request.body || !Number.isSafeInteger(size) || size < 1 || size > 8 * 1024 * 1024 ||
+        !sha256.test(digest)) fail('Invalid blockmap', 400);
+    const key = blockmapKey(manifest);
+    const existing = await env.PACKAGES.head(key);
+    if (existing) {
+      if (existing.size === size && existing.customMetadata?.sha256 === digest) return json({ id });
+      fail('Blockmap already exists', 409);
+    }
+    const uploaded = await env.PACKAGES.put(key, request.body, {
+      customMetadata: { sha256: digest },
+      onlyIf: new Headers({ 'If-None-Match': '*' }),
+    });
+    if (!uploaded) {
+      const current = await env.PACKAGES.head(key);
+      if (current?.size === size && current.customMetadata?.sha256 === digest) return json({ id });
+      fail('Blockmap already exists', 409);
+    }
+    return json({ id });
+  }
   const state = { publish: 'published', withdraw: 'withdrawn', revoke: 'revoked' }[action];
   if (row.state === state) return json({ id, state });
   if (!({ publish: ['draft'], withdraw: ['published'], revoke: ['draft', 'published', 'withdrawn'] }[action]).includes(row.state)) {
@@ -210,6 +233,7 @@ async function handle(request, env) {
   }
   if (action === 'publish') {
     await validateEnvelope(rowEnvelope(row), env);
+    if (manifest.sha512 !== undefined && row.sha512 !== manifest.sha512) fail('Release SHA-512 does not match its signed manifest', 409);
     const item = await assemble(env.PACKAGES, objectKey(manifest), manifest);
     const digest = item?.checksums.sha256;
     const hex = digest && Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
