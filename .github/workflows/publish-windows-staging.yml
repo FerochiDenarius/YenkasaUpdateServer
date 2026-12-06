@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       draft_tag:
-        description: GitHub draft release tag containing the installer
+        description: GitHub draft or prerelease tag containing the installer
         required: true
         type: string
       installed_version:
@@ -39,7 +39,7 @@ jobs:
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev/electron-updater-compatibility'
     runs-on: ubuntu-latest
     steps:
-      - name: Verify draft release and installer
+      - name: Verify staging release and installer
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT_TAG: ${{ inputs.draft_tag }}
@@ -58,15 +58,15 @@ jobs:
           [[ "$file" == "$legacy" || "$file" == "YenkasaBusinessSuite-${VERSION}-x64.exe" ]]
           asset_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
             jq -er --arg tag "$DRAFT_TAG" --arg file "$file" --arg name "Windows v$VERSION staging installer" -s '
-            [ .[][] | select(.draft and .tag_name == $tag)
+            [ .[][] | select((.draft or .prerelease) and .tag_name == $tag)
               | .assets[] | select(.name == $file) | .id ]
-            | if length == 1 then .[0] else error("Expected exactly one matching draft installer") end')
+            | if length == 1 then .[0] else error("Expected exactly one matching staging installer") end')
           blockmap_file="$file.blockmap"
           blockmap_asset_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
             jq -r --arg tag "$DRAFT_TAG" --arg blockmap "$blockmap_file" --arg name "Windows v$VERSION staging installer" -s '
-            [ .[][] | select(.draft and .tag_name == $tag)
+            [ .[][] | select((.draft or .prerelease) and .tag_name == $tag)
               | .assets[] | select(.name == $blockmap) | .id ]
-            | if length > 1 then error("Expected at most one matching draft blockmap") else .[0] // "" end')
+            | if length > 1 then error("Expected at most one matching staging blockmap") else .[0] // "" end')
           mkdir -p release
           gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "release/$file"
           printf '%s  %s\n' "${EXPECTED_SHA256,,}" "release/$file" | sha256sum --check --strict
