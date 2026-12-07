@@ -150,7 +150,24 @@ test('signed release lifecycle, compatibility, isolation and interrupted upload 
   assert.equal(range.status, 206);
   assert.equal(range.headers.get('Content-Range'), `bytes 2-8/${coreBytes.length}`);
   assert.equal(await range.text(), coreBytes.subarray(2, 9).toString());
-  assert.equal((await call(assetPath, 'GET', undefined, undefined, { Range: 'bytes=0-1,4-5' })).status, 416);
+  const multi = await call(assetPath, 'GET', undefined, undefined, { Range: 'bytes=0-1,4-5' });
+  assert.equal(multi.status, 206);
+  const boundary = /^multipart\/byteranges; boundary=(.+)$/.exec(multi.headers.get('Content-Type'))[1];
+  const expected = [ [0, 1], [4, 5] ].map(([start, end]) =>
+    '--' + boundary + '\r\nContent-Type: application/octet-stream\r\n' +
+    'Content-Range: bytes ' + start + '-' + end + '/' + coreBytes.length + '\r\n\r\n' +
+    coreBytes.subarray(start, end + 1).toString() + '\r\n'
+  ).join('') + '--' + boundary + '--\r\n';
+  assert.equal(Number(multi.headers.get('Content-Length')), Buffer.byteLength(expected));
+  assert.equal(await multi.text(), expected);
+  for (const invalid of ['bytes=0-1,999-1000', 'bytes=4-2', 'bytes=0-1,', 'bytes=0-1,abc']) {
+    const rejected = await call(assetPath, 'GET', undefined, undefined, { Range: invalid });
+    assert.equal(rejected.status, 416);
+    assert.equal(rejected.headers.get('Content-Range'), 'bytes */' + coreBytes.length);
+  }
+  const suffix = await call(assetPath, 'GET', undefined, undefined, { Range: 'bytes=-3' });
+  assert.equal(suffix.status, 206);
+  assert.equal(await suffix.text(), coreBytes.subarray(-3).toString());
   assert.equal(await (await call(assetPath + '.blockmap')).text(), blockmap.toString());
 
   const coreCheck = await (await call(
