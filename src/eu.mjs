@@ -68,6 +68,71 @@ function compatibleManifest(row) {
     Number.isSafeInteger(manifest.size) && manifest.size > 0;
 }
 
+// Electron Updater batches up to 1000 operations per request. Bound both
+// the number of ranges and their total payload; stream one R2 read at a time.
+function parseRanges(value, size) {
+  if (value.length > 32768 || !value.startsWith('bytes=')) return null;
+  const parts = value.slice(6).split(',');
+  if (parts.length > 1000) return null;
+  const ranges = parts.map(part => parseRange('bytes=' + part.trim(), size));
+  if (ranges.some(range => !range)) return null;
+  if (ranges.reduce((sum, range) => sum + range.length, 0) > size) return null;
+  return ranges;
+}
+
+function multipartResponse(bucket, key, ranges, size, headers) {
+  const boundary = 'yenkasa-' + crypto.randomUUID();
+  const encoder = new TextEncoder();
+  const prefixes = ranges.map(range => encoder.encode(
+    '--' + boundary + '\r\nContent-Type: application/octet-stream\r\n' +
+    'Content-Range: bytes ' + range.start + '-' + range.end + '/' + size + '\r\n\r\n'
+  ));
+  const separator = encoder.encode('\r\n');
+  const ending = encoder.encode('--' + boundary + '--\r\n');
+  const length = ranges.reduce((sum, range, i) =>
+    sum + prefixes[i].length + range.length + separator.length, ending.length);
+  // FixedLengthStream supplies an authoritative Content-Length on Workers.
+  const { readable, writable } = new FixedLengthStream(length);
+  const writer = writable.getWriter();
+  const pump = async () => {
+    try {
+      for (let i = 0; i < ranges.length; i++) {
+        const range = ranges[i];
+        const item = await bucket.get(key, {
+          range: { offset: range.start, length: range.length },
+        });
+        if (!item) throw new Error('Missing range object');
+        const reader = item.body.getReader();
+        let received = 0;
+        try {
+          await writer.write(prefixes[i]);
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            received += value.byteLength;
+            if (received > range.length) throw new Error('Range length mismatch');
+            await writer.write(value);
+          }
+          if (received !== range.length) throw new Error('Range length mismatch');
+        } finally {
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
+        await writer.write(separator);
+      }
+      await writer.write(ending);
+      await writer.close();
+    } catch (error) {
+      await writer.abort(error).catch(() => {});
+    }
+  };
+  void pump();
+  return new Response(readable, { status: 206, headers: {
+    ...headers, 'Content-Type': 'multipart/byteranges; boundary=' + boundary,
+    'Content-Length': String(length),
+  } });
+}
+
 async function serveObject(request, env, key, filename, expectedSize) {
   const head = await env.PACKAGES.head(key);
   if (!head || head.size !== expectedSize) return notFound();
@@ -84,8 +149,8 @@ async function serveObject(request, env, key, filename, expectedSize) {
 
   const rangeHeader = request.headers.get('Range');
   if (rangeHeader !== null) {
-    const range = parseRange(rangeHeader, head.size);
-    if (!range) {
+    const ranges = parseRanges(rangeHeader, head.size);
+    if (!ranges) {
       return new Response(null, {
         status: 416,
         headers: noCacheHeaders({
@@ -94,6 +159,8 @@ async function serveObject(request, env, key, filename, expectedSize) {
         }),
       });
     }
+    if (ranges.length > 1) return multipartResponse(env.PACKAGES, key, ranges, head.size, headers);
+    const [range] = ranges;
     const item = await env.PACKAGES.get(key, {
       range: { offset: range.start, length: range.length },
     });
