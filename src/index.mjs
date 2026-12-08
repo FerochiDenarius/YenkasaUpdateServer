@@ -54,7 +54,7 @@ async function validateEnvelope(envelope, env) {
   const m = envelope?.manifest;
   const s = envelope?.signature;
   const parsed = version(m?.version);
-  const suffix = m?.industry ? '.tar.gz' : m?.os === 'windows' ? '.exe' : '.dmg';
+  const suffixes = m?.industry ? ['.tar.gz'] : m?.os === 'windows' ? ['.exe'] : ['.dmg', '.pkg'];
   if (!m || m.schemaVersion !== 1 || m.environment !== env.ENVIRONMENT ||
       typeof m.id !== 'string' || !/^[a-f0-9]{32}$/.test(m.id) ||
       typeof m.application !== 'string' || !slug.test(m.application) ||
@@ -66,7 +66,7 @@ async function validateEnvelope(envelope, env) {
       typeof m.notes !== 'string' || m.notes.length > 8000 ||
       typeof m.sha256 !== 'string' || !sha256.test(m.sha256) ||
       typeof m.filename !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,139}$/.test(m.filename) ||
-      !m.filename.endsWith(suffix) || !Number.isSafeInteger(m.size) || m.size < 1 ||
+      !suffixes.some(suffix => m.filename.endsWith(suffix)) || !Number.isSafeInteger(m.size) || m.size < 1 ||
       m.size > maxParts * partSize || s?.algorithm !== 'Ed25519' ||
       typeof s.keyId !== 'string' || !slug.test(s.keyId) || typeof s.value !== 'string') {
     fail('Invalid release manifest', 400);
