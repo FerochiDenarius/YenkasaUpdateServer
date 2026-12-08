@@ -1,0 +1,100 @@
+name: Publish macOS update to staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft_tag:
+        description: GitHub draft release tag containing the installer
+        required: true
+        type: string
+      installed_version:
+        description: Version the installer requires
+        required: true
+        type: string
+      version:
+        description: New Business Suite version
+        required: true
+        type: string
+      notes:
+        description: Release notes displayed in the application
+        required: true
+        type: string
+      sha256:
+        description: Expected SHA-256 of the reviewed installer
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: business-suite-macos-staging-publish
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    permissions:
+      contents: write
+    if: github.ref == 'refs/heads/feat/macos-update-support'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify draft release and installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_TAG: ${{ inputs.draft_tag }}
+          INSTALLED_VERSION: ${{ inputs.installed_version }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+          [[ "$INSTALLED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$EXPECTED_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
+          file="YenkasaBusinessSuite-${VERSION}-x64.pkg"
+          asset_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
+            jq -er --arg tag "$DRAFT_TAG" --arg file "$file" -s '
+            [ .[][] | select(.draft and .tag_name == $tag)
+              | .assets[] | select(.name == $file) | .id ]
+            | if length == 1 then .[0] else error("Expected exactly one matching draft installer") end')
+          mkdir -p release
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "release/$file"
+          printf '%s  %s\n' "${EXPECTED_SHA256,,}" "release/$file" | sha256sum --check --strict
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-macos-installer
+          path: release/*.pkg
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: collect
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-macos-installer
+          path: release
+      - name: Sign and publish to staging
+        env:
+          UPDATE_URL: https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev
+          UPDATE_NOTES: ${{ inputs.notes }}
+          UPDATE_ENVIRONMENT: staging
+          UPDATE_SIGNING_KEY_ID: yenkasa-staging-2026-12-r2
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+          UPDATE_PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          INSTALLED_VERSION: ${{ inputs.installed_version }}
+        run: |
+          set -euo pipefail
+          installer="release/YenkasaBusinessSuite-${VERSION}-x64.pkg"
+          node scripts/publish.mjs "$installer" business-suite '' "$VERSION" beta macos x64 ''
+          curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" \
+            --data-urlencode application=business-suite --data-urlencode "version=$INSTALLED_VERSION" \
+            --data-urlencode channel=beta --data-urlencode os=macos --data-urlencode arch=x64 \
+            | jq -e --arg version "$VERSION" --arg notes "$UPDATE_NOTES" '.update.manifest.version == $version and .update.manifest.notes == $notes'
