@@ -103,7 +103,8 @@ test('signed release lifecycle, compatibility, isolation and interrupted upload 
   ];
   for (const [id, os, arch, filename, status] of variants) {
     const m = { ...manifest, id: id.repeat(32), industry: '', minimumCoreVersion: null,
-      mandatorySecurityUpdate: false, os, arch, filename };
+      mandatorySecurityUpdate: false, os, arch, filename,
+      version: filename === 'suite.dmg' ? '2.0.1' : manifest.version };
     const signed = { manifest: m, signature: { ...envelope.signature,
       value: sign(null, Buffer.from(canonicalJson(m)), keys.privateKey).toString('base64') } };
     assert.equal((await call(root, 'POST', JSON.stringify(signed), env.PUBLISH_TOKEN)).status, status, filename + ' ' + os + ' ' + arch);
