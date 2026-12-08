@@ -89,4 +89,32 @@ test('signed release lifecycle, compatibility, isolation and interrupted upload 
   assert.equal((await call(download)).status, 404);
   assert.deepEqual(db.prepare('SELECT new_state FROM release_audit ORDER BY id').all().map(row => row.new_state),
     ['draft', 'published', 'withdrawn']);
+
+  // Core release packages must match their signed platform and architecture.
+  const variants = [
+    ['b', 'macos', 'x64', 'suite.pkg', 201],
+    ['c', 'macos', 'arm64', 'suite.pkg', 201],
+    ['d', 'macos', 'x64', 'suite.dmg', 201],
+    ['e', 'windows', 'x64', 'suite.exe', 201],
+    ['f', 'windows', 'x64', 'suite.pkg', 400],
+    ['1', 'macos', 'x64', 'suite.exe', 400],
+    ['2', 'macos', 'x64', 'suite.zip', 400],
+    ['3', 'macos', 'x64', 'suite.tar.gz', 400],
+  ];
+  for (const [id, os, arch, filename, status] of variants) {
+    const m = { ...manifest, id: id.repeat(32), industry: '', minimumCoreVersion: null,
+      mandatorySecurityUpdate: false, os, arch, filename };
+    const signed = { manifest: m, signature: { ...envelope.signature,
+      value: sign(null, Buffer.from(canonicalJson(m)), keys.privateKey).toString('base64') } };
+    assert.equal((await call(root, 'POST', JSON.stringify(signed), env.PUBLISH_TOKEN)).status, status, filename + ' ' + os + ' ' + arch);
+    if (status !== 201 || filename !== 'suite.pkg') continue;
+    const base = root + '/' + m.id;
+    assert.equal((await call(base + '/parts/0', 'PUT', bytes, env.PUBLISH_TOKEN,
+      { 'Content-Length': String(bytes.length) })).status, 200);
+    assert.equal((await call(base + '/publish', 'POST', undefined, env.PUBLISH_TOKEN)).status, 200);
+    const macQuery = '/v1/check?application=business-suite&os=macos&arch=' + arch + '&version=1.0.0';
+    assert.deepEqual((await (await call(macQuery)).json()).update, signed);
+    assert.equal((await (await call(query)).json()).update, null);
+    assert.equal(await (await call('/v1/packages/' + m.id)).text(), bytes);
+  }
 });
