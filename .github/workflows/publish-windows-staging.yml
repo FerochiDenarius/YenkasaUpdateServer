@@ -68,6 +68,12 @@ jobs:
               | .assets[] | select(.name == $blockmap) | .id ]
             | if length > 1 then error("Expected at most one matching staging blockmap") else .[0] // "" end')
           mkdir -p release
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
+            jq -jer --arg tag "$DRAFT_TAG" --argjson asset "$asset_id" -s '
+            [ .[][] | select((.draft or .prerelease) and .tag_name == $tag)
+              | select(any(.assets[]; .id == $asset)) | (.body // "") ]
+            | if length == 1 then .[0] else error("Expected exactly one matching release description") end
+            | if length > 8000 then error("Release notes exceed 8000 characters") else . end' > release/release-notes.txt
           gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "release/$file"
           printf '%s  %s\n' "${EXPECTED_SHA256,,}" "release/$file" | sha256sum --check --strict
           if [[ "$file" != "$legacy" && -z "$blockmap_asset_id" ]]; then
@@ -112,8 +118,9 @@ jobs:
           file="${INSTALLER_FILENAME:-$legacy}"
           [[ "$file" == "$legacy" || "$file" == "YenkasaBusinessSuite-${VERSION}-x64.exe" ]]
           installer="release/$file"
+          export UPDATE_NOTES="$(cat release/release-notes.txt)"
           node scripts/publish.mjs "$installer" business-suite '' "$VERSION" beta windows x64 ''
           curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" \
             --data-urlencode application=business-suite --data-urlencode "version=$INSTALLED_VERSION" \
             --data-urlencode channel=beta --data-urlencode os=windows --data-urlencode arch=x64 \
-            | jq -e --arg version "$VERSION" '.update.manifest.version == $version'
+            | jq -e --arg version "$VERSION" --arg notes "$UPDATE_NOTES" '.update.manifest.version == $version and .update.manifest.notes == $notes'
