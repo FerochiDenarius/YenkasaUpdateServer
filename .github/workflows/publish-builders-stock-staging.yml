@@ -12,7 +12,7 @@ on:
         required: true
         type: string
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: builders-stock-staging
   cancel-in-progress: false
@@ -38,7 +38,7 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$EXPECTED" =~ ^[a-fA-F0-9]{64}$ ]]
           file="builders-stock-$VERSION-all-all.tar.gz"
-          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" | jq -ser --arg tag "$TAG" --arg file "$file" '[.[][] | select(.draft and .tag_name == $tag) | .assets[] | select(.name == $file) | .id] | if length == 1 then .[0] else error("Expected one draft asset") end')
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" | jq -ser --arg tag "$TAG" --arg file "$file" --arg v "$VERSION" '[.[][] | select(.draft and (.tag_name == $tag or .name == ("Builders Stock v" + $v))) | .assets[] | select(.name == $file) | .id] | if length == 1 then .[0] else error("Expected one draft asset") end')
           mkdir -p release
           gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "release/$file"
           printf '%s  %s\n' "${EXPECTED,,}" "release/$file" | sha256sum --check --strict
