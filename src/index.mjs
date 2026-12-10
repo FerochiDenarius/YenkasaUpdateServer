@@ -71,6 +71,18 @@ async function validateEnvelope(envelope, env) {
       typeof s.keyId !== 'string' || !slug.test(s.keyId) || typeof s.value !== 'string') {
     fail('Invalid release manifest', 400);
   }
+  const runtime = m.backendRuntime;
+  if (m.industry === 'drinks-manufacturing') {
+    if (!runtime || runtime.kind !== 'executable-v1' ||
+        runtime.platform !== (m.os === 'windows' ? 'win32' : 'darwin') ||
+        runtime.architecture !== m.arch ||
+        runtime.entryPoint !== (m.os === 'windows' ? 'backend/runtime.exe' : 'backend/runtime') ||
+        typeof runtime.sha256 !== 'string' || !sha256.test(runtime.sha256)) {
+      fail('Invalid Beverage backend runtime descriptor', 400);
+    }
+  } else if (runtime !== undefined) {
+    fail('Unexpected backend runtime descriptor', 400);
+  }
   const keys = JSON.parse(env.RELEASE_PUBLIC_KEYS ?? '{}');
   if (!Object.hasOwn(keys, s.keyId)) fail('Unknown signing key', 403);
   let valid = false;
