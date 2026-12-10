@@ -91,7 +91,7 @@ test('signed release lifecycle, compatibility, isolation and interrupted upload 
     ['draft', 'published', 'withdrawn']);
 
   // Beverage metadata must be valid and authenticated by the existing release signature.
-  const beverage = { ...manifest, id: '4'.repeat(32), industry: 'drinks-manufacturing',
+  const beverage = { ...manifest, id: '4'.repeat(32), industry: 'water-drinks-manufacturing',
     filename: 'beverage.tar.gz', version: '0.1.0', mandatorySecurityUpdate: false,
     backendRuntime: { kind: 'executable-v1', platform: 'win32', architecture: 'x64',
       entryPoint: 'backend/runtime.exe', sha256: 'b'.repeat(64) } };
@@ -114,7 +114,7 @@ test('signed release lifecycle, compatibility, isolation and interrupted upload 
   assert.equal((await call(beverageRelease + '/parts/0', 'PUT', bytes, env.PUBLISH_TOKEN,
     { 'Content-Length': String(bytes.length) })).status, 200);
   assert.equal((await call(beverageRelease + '/publish', 'POST', undefined, env.PUBLISH_TOKEN)).status, 200);
-  const beverageQuery = '/v1/check?application=business-suite&industry=drinks-manufacturing&os=windows&arch=x64&version=0.0.0&coreVersion=1.5.0';
+  const beverageQuery = '/v1/check?application=business-suite&industry=water-drinks-manufacturing&os=windows&arch=x64&version=0.0.0&coreVersion=1.5.0';
   assert.deepEqual((await (await call(beverageQuery)).json()).update, signed);
 
   // Core release packages must match their signed platform and architecture.
