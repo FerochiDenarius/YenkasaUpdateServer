@@ -21,7 +21,7 @@ const manifest = {
   minimumCoreVersion: minimumCoreVersion || null, mandatorySecurityUpdate: UPDATE_MANDATORY === 'true',
   notes: UPDATE_NOTES, filename: basename(file), size: (await stat(file)).size, sha256: hash.digest('hex'),
 };
-if (industry === 'drinks-manufacturing') {
+if (industry === 'water-drinks-manufacturing') {
   const descriptorFile = process.env.UPDATE_BACKEND_DESCRIPTOR_FILE;
   if (!descriptorFile) throw new Error('Beverage backend descriptor required');
   const runtime = JSON.parse(await readFile(descriptorFile, 'utf8'));
