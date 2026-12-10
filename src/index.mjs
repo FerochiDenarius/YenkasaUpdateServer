@@ -72,7 +72,7 @@ async function validateEnvelope(envelope, env) {
     fail('Invalid release manifest', 400);
   }
   const runtime = m.backendRuntime;
-  if (m.industry === 'drinks-manufacturing') {
+  if (m.industry === 'water-drinks-manufacturing') {
     if (!runtime || runtime.kind !== 'executable-v1' ||
         runtime.platform !== (m.os === 'windows' ? 'win32' : 'darwin') ||
         runtime.architecture !== m.arch ||
