@@ -35,7 +35,7 @@ jobs:
   collect:
     permissions:
       contents: write
-    if: github.ref == 'refs/heads/feat/macos-update-support'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Verify draft release and installer
@@ -47,6 +47,10 @@ jobs:
           EXPECTED_SHA256: ${{ inputs.sha256 }}
         run: |
           set -euo pipefail
+          DRAFT_TAG=$(printf '%s' "$DRAFT_TAG" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          INSTALLED_VERSION=$(printf '%s' "$INSTALLED_VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          VERSION=$(printf '%s' "$VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          EXPECTED_SHA256=$(printf '%s' "$EXPECTED_SHA256" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
           [[ "$DRAFT_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
           [[ "$INSTALLED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -92,6 +96,8 @@ jobs:
           INSTALLED_VERSION: ${{ inputs.installed_version }}
         run: |
           set -euo pipefail
+          VERSION=$(printf '%s' "$VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          INSTALLED_VERSION=$(printf '%s' "$INSTALLED_VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
           installer="release/YenkasaBusinessSuite-${VERSION}-x64.pkg"
           node scripts/publish.mjs "$installer" business-suite '' "$VERSION" beta macos x64 ''
           curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" \
