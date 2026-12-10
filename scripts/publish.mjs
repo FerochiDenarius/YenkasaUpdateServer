@@ -1,6 +1,6 @@
 import { createHash, createPrivateKey, sign } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { canonicalJson, partSize } from '../src/protocol.mjs';
 
@@ -21,6 +21,15 @@ const manifest = {
   minimumCoreVersion: minimumCoreVersion || null, mandatorySecurityUpdate: UPDATE_MANDATORY === 'true',
   notes: UPDATE_NOTES, filename: basename(file), size: (await stat(file)).size, sha256: hash.digest('hex'),
 };
+if (industry === 'drinks-manufacturing') {
+  const descriptorFile = process.env.UPDATE_BACKEND_DESCRIPTOR_FILE;
+  if (!descriptorFile) throw new Error('Beverage backend descriptor required');
+  const runtime = JSON.parse(await readFile(descriptorFile, 'utf8'));
+  if (runtime.kind !== 'executable-v1' || runtime.platform !== (os === 'windows' ? 'win32' : 'darwin') ||
+      runtime.architecture !== arch || runtime.entryPoint !== (os === 'windows' ? 'backend/runtime.exe' : 'backend/runtime') ||
+      typeof runtime.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(runtime.sha256)) throw new Error('Invalid backend descriptor');
+  manifest.backendRuntime = runtime;
+}
 manifest.id = createHash('sha256').update(canonicalJson(manifest)).digest('hex').slice(0, 32);
 const signature = {
   algorithm: 'Ed25519', keyId: UPDATE_SIGNING_KEY_ID,
