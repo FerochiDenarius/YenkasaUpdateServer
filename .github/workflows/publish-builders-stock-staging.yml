@@ -1,0 +1,66 @@
+name: Publish Builders Stock to staging
+on:
+  workflow_dispatch:
+    inputs:
+      draft_tag:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      sha256:
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: builders-stock-staging
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify draft package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.draft_tag }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$EXPECTED" =~ ^[a-fA-F0-9]{64}$ ]]
+          file="builders-stock-$VERSION-all-all.tar.gz"
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" | jq -ser --arg tag "$TAG" --arg file "$file" '[.[][] | select(.draft and .tag_name == $tag) | .assets[] | select(.name == $file) | .id] | if length == 1 then .[0] else error("Expected one draft asset") end')
+          mkdir -p release
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "release/$file"
+          printf '%s  %s\n' "${EXPECTED,,}" "release/$file" | sha256sum --check --strict
+          tar -xOzf "release/$file" builders-stock/industry-package.json | jq -e --arg v "$VERSION" '.industryId == "BUILDERS_STOCK_MANAGEMENT" and .packageName == "builders-stock" and .version == $v and .minimumCoreVersion == $v'
+      - name: Register target and publish signed packages
+        env:
+          UPDATE_URL: https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev
+          UPDATE_ENVIRONMENT: staging
+          UPDATE_SIGNING_KEY_ID: yenkasa-staging-2026-12-r2
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+          UPDATE_PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
+          ADMIN_TOKEN: ${{ secrets.UPDATE_ADMIN_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED: ${{ inputs.sha256 }}
+          UPDATE_NOTES: Builders Stock Management integration
+        run: |
+          set -euo pipefail
+          if [[ -n "$ADMIN_TOKEN" ]]; then
+            status=$(curl --silent --show-error --output target.json --write-out '%{http_code}' -X POST "$UPDATE_URL/v1/admin/targets" -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' --data '{"application":"business-suite","industry":"builders-stock","name":"Builders Stock Management"}')
+            [[ "$status" == 201 || "$status" == 409 ]]
+          fi
+          for os in windows macos; do
+            node scripts/publish.mjs "release/builders-stock-$VERSION-all-all.tar.gz" business-suite builders-stock "$VERSION" beta "$os" x64 "$VERSION"
+            curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" --data-urlencode application=business-suite --data-urlencode industry=builders-stock --data-urlencode version=0.0.0 --data-urlencode "coreVersion=$VERSION" --data-urlencode channel=beta --data-urlencode "os=$os" --data-urlencode arch=x64 | jq -e --arg v "$VERSION" --arg hash "${EXPECTED,,}" --arg os "$os" '.update.manifest.version == $v and .update.manifest.sha256 == $hash and .update.manifest.os == $os and .update.manifest.arch == "x64"'
+          done
