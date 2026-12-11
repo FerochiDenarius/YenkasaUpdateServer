@@ -1,5 +1,8 @@
 name: Publish Beverage to staging
 on:
+  push:
+    branches: [dev/beverage-runtime-manifest]
+    paths: ['.github/workflows/publish-beverage-staging.yml']
   workflow_dispatch:
     inputs:
       suite_run_id:
@@ -25,7 +28,7 @@ jobs:
       - name: Retrieve validated native artifacts
         env:
           GH_TOKEN: ${{ secrets.SUITE_ARTIFACT_READ_TOKEN }}
-          RUN_ID: ${{ inputs.suite_run_id }}
+          RUN_ID: ${{ inputs.suite_run_id || '48751533883' }}
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
