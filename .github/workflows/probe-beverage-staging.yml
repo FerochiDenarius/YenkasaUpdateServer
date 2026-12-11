@@ -1,0 +1,38 @@
+name: Probe Beverage staging compatibility
+on:
+  push:
+    branches: [dev/beverage-runtime-manifest]
+    paths: ['.github/workflows/probe-beverage-staging.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Probe validation without creating a release
+        env:
+          UPDATE_PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          const base='https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev';
+          assert.ok(process.env.UPDATE_PUBLISH_TOKEN,'Missing publishing token');
+          const health=await fetch(base+'/health',{redirect:'error'});
+          assert.equal(health.status,200);
+          const manifest={schemaVersion:1,environment:'staging',id:'0'.repeat(32),application:'business-suite',industry:'water-drinks-manufacturing',version:'0.1.0',channel:'beta',os:'macos',arch:'x64',minimumCoreVersion:'0.1.15',mandatorySecurityUpdate:false,notes:'Non-mutating compatibility probe',filename:'probe.tar.gz',size:1,sha256:'0'.repeat(64)};
+          const signature={algorithm:'Ed25519',keyId:'yenkasa-staging-2026-12-r2',value:Buffer.alloc(64).toString('base64')};
+          async function probe(m){
+            const response=await fetch(base+'/v1/publish/releases',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+process.env.UPDATE_PUBLISH_TOKEN,'Content-Type':'application/json'},body:JSON.stringify({manifest:m,signature})});
+            console.log('Probe HTTP',response.status,await response.text());
+            return response.status;
+          }
+          const valid={...manifest,backendRuntime:{kind:'executable-v1',platform:'darwin',architecture:'x64',entryPoint:'backend/runtime',sha256:'0'.repeat(64)}};
+          assert.equal(await probe(valid),403,'Expected rejection of intentionally invalid signature');
+          assert.equal(await probe(manifest),400,'Deployed server does not demonstrate required Beverage descriptor validation');
+          console.log('PASS: deployed server validates Beverage descriptor before signature verification; no release created');
+          JS
