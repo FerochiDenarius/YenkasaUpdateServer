@@ -40,11 +40,13 @@ jobs:
           for platform in windows-x64 macos-x64 macos-arm64; do
             os=${platform%-*}
             arch=${platform##*-}
-            file="release/$platform/drinks-manufacturing-0.1.0-$platform.tar.gz"
+            native=darwin
+            if [[ "$os" == windows ]]; then native=win32; fi
+            file="release/$platform/drinks-manufacturing-0.1.0-$native-$arch.tar.gz"
             test -f "$file"
             tar -xOzf "$file" drinks-manufacturing/industry-package.json > "release/$platform/package.json"
             jq -e '.industryId == "BEVERAGE_WATER_MANUFACTURING" and .packageName == "drinks-manufacturing" and .version == "0.1.0"' "release/$platform/package.json"
-            jq -e '.backendRuntime' "release/$platform/package.json" > "release/$platform/runtime.json"
+            cp "release/$platform/drinks-manufacturing-$native-$arch.backend.json" "release/$platform/runtime.json"
             runtime=backend/runtime
             native=darwin
             if [[ "$os" == windows ]]; then runtime=backend/runtime.exe; native=win32; fi
@@ -65,7 +67,9 @@ jobs:
           for platform in windows-x64 macos-x64 macos-arm64; do
             os=${platform%-*}
             arch=${platform##*-}
-            file="release/$platform/drinks-manufacturing-0.1.0-$platform.tar.gz"
+            native=darwin
+            if [[ "$os" == windows ]]; then native=win32; fi
+            file="release/$platform/drinks-manufacturing-0.1.0-$native-$arch.tar.gz"
             core=$(jq -er '.minimumCoreVersion | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' "release/$platform/package.json")
             export UPDATE_BACKEND_DESCRIPTOR_FILE="release/$platform/runtime.json"
             node scripts/publish.mjs "$file" business-suite water-drinks-manufacturing 0.1.0 beta "$os" "$arch" "$core"
