@@ -1,10 +1,10 @@
 import { createHash, createPrivateKey, sign } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { stat, readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { canonicalJson, partSize } from '../src/protocol.mjs';
 
-const [file, application, industry, version, channel, os, arch, minimumCoreVersion] = process.argv.slice(2);
+const [file, application, industry, version, channel, os, arch, minimumCoreVersion, backendDescriptor] = process.argv.slice(2);
 const { UPDATE_URL, UPDATE_ENVIRONMENT, UPDATE_PUBLISH_TOKEN, UPDATE_SIGNING_PRIVATE_KEY,
   UPDATE_SIGNING_KEY_ID, UPDATE_NOTES = '', UPDATE_MANDATORY = 'false' } = process.env;
 if (!file || !UPDATE_URL || !UPDATE_ENVIRONMENT || !UPDATE_PUBLISH_TOKEN ||
@@ -21,6 +21,13 @@ const manifest = {
   minimumCoreVersion: minimumCoreVersion || null, mandatorySecurityUpdate: UPDATE_MANDATORY === 'true',
   notes: UPDATE_NOTES, filename: basename(file), size: (await stat(file)).size, sha256: hash.digest('hex'),
 };
+if (industry === 'drinks-manufacturing') {
+  if (!backendDescriptor) throw new Error('Beverage backend descriptor required');
+  const backend = JSON.parse(await readFile(backendDescriptor, 'utf8'));
+  const expectedPlatform = os === 'windows' ? 'win32' : 'darwin';
+  if (backend.kind !== 'executable-v1' || backend.platform !== expectedPlatform || backend.architecture !== arch || backend.entryPoint !== (os === 'windows' ? 'backend/runtime.exe' : 'backend/runtime') || !/^[a-f0-9]{64}$/.test(backend.sha256)) throw new Error('Invalid backend descriptor');
+  manifest.backendRuntime = backend;
+} else if (backendDescriptor) throw new Error('Unexpected backend descriptor');
 manifest.id = createHash('sha256').update(canonicalJson(manifest)).digest('hex').slice(0, 32);
 const signature = {
   algorithm: 'Ed25519', keyId: UPDATE_SIGNING_KEY_ID,
