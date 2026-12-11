@@ -26,7 +26,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Validate staging secret availability
+        env:
+          PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
+          ADMIN_TOKEN: ${{ secrets.UPDATE_ADMIN_TOKEN }}
+        run: |
+          test "${#PUBLISH_TOKEN}" -ge 32 || { echo "Missing or invalid UPDATE_PUBLISH_TOKEN"; exit 1; }
+          test "${#ADMIN_TOKEN}" -ge 32 || { echo "Missing or invalid UPDATE_ADMIN_TOKEN"; exit 1; }
       - run: npm test
       - run: node scripts/configure-deploy.mjs staging
       - run: npx --yes wrangler@4 d1 migrations apply RELEASES --config wrangler.deploy.json --env staging --remote
-      - run: npx --yes wrangler@4 deploy --config wrangler.deploy.json --env staging
+      - name: Deploy staging with existing secrets
+        env:
+          PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
+          ADMIN_TOKEN: ${{ secrets.UPDATE_ADMIN_TOKEN }}
+        run: |
+          set -o pipefail
+          node -e 'process.stdout.write(JSON.stringify({PUBLISH_TOKEN:process.env.PUBLISH_TOKEN,ADMIN_TOKEN:process.env.ADMIN_TOKEN}))' | npx --yes wrangler@4 deploy --config wrangler.deploy.json --env staging --keep-vars --secrets-file /dev/stdin
+
