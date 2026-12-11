@@ -1,0 +1,74 @@
+name: Publish Beverage to staging
+on:
+  workflow_dispatch:
+    inputs:
+      suite_run_id:
+        description: Successful Suite microservice host validation run ID
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: beverage-staging-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/dev/beverage-runtime-manifest'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm test
+      - name: Retrieve validated native artifacts
+        env:
+          GH_TOKEN: ${{ secrets.SUITE_ARTIFACT_READ_TOKEN }}
+          RUN_ID: ${{ inputs.suite_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          repo=FerochiDenarius/YenkasaBusinessSuite
+          gh api "repos/$repo/actions/runs/$RUN_ID" | jq -e '.conclusion == "success" and .name == "Microservice host validation" and .head_branch == "dev/microservice-host-v0.1.1"'
+          for platform in windows-x64 macos-x64 macos-arm64; do
+            gh run download "$RUN_ID" --repo "$repo" --name "beverage-package-$platform" --dir "release/$platform"
+          done
+      - name: Validate package descriptors and executable hashes
+        run: |
+          set -euo pipefail
+          for platform in windows-x64 macos-x64 macos-arm64; do
+            os=${platform%-*}
+            arch=${platform##*-}
+            file="release/$platform/drinks-manufacturing-0.1.0-$platform.tar.gz"
+            test -f "$file"
+            tar -xOzf "$file" drinks-manufacturing/industry-package.json > "release/$platform/package.json"
+            jq -e '.industryId == "BEVERAGE_WATER_MANUFACTURING" and .packageName == "drinks-manufacturing" and .version == "0.1.0"' "release/$platform/package.json"
+            jq -e '.backendRuntime' "release/$platform/package.json" > "release/$platform/runtime.json"
+            runtime=backend/runtime
+            native=darwin
+            if [[ "$os" == windows ]]; then runtime=backend/runtime.exe; native=win32; fi
+            jq -e --arg arch "$arch" --arg native "$native" --arg runtime "$runtime" '.kind == "executable-v1" and .platform == $native and .architecture == $arch and .entryPoint == $runtime and (.sha256 | test("^[a-f0-9]{64}$"))' "release/$platform/runtime.json"
+            actual=$(tar -xOzf "$file" "drinks-manufacturing/$runtime" | sha256sum | cut -d' ' -f1)
+            [[ "$actual" == "$(jq -r .sha256 "release/$platform/runtime.json")" ]]
+          done
+      - name: Publish and verify staging discovery
+        env:
+          UPDATE_URL: https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev
+          UPDATE_ENVIRONMENT: staging
+          UPDATE_SIGNING_KEY_ID: yenkasa-staging-2026-12-r2
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+          UPDATE_PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
+          UPDATE_NOTES: Beverage Manufacturing isolated staging acceptance
+        run: |
+          set -euo pipefail
+          for platform in windows-x64 macos-x64 macos-arm64; do
+            os=${platform%-*}
+            arch=${platform##*-}
+            file="release/$platform/drinks-manufacturing-0.1.0-$platform.tar.gz"
+            core=$(jq -er '.minimumCoreVersion | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' "release/$platform/package.json")
+            export UPDATE_BACKEND_DESCRIPTOR_FILE="release/$platform/runtime.json"
+            node scripts/publish.mjs "$file" business-suite water-drinks-manufacturing 0.1.0 beta "$os" "$arch" "$core"
+            hash=$(sha256sum "$file" | cut -d' ' -f1)
+            curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" --data-urlencode application=business-suite --data-urlencode industry=water-drinks-manufacturing --data-urlencode version=0.0.0 --data-urlencode "coreVersion=$core" --data-urlencode channel=beta --data-urlencode "os=$os" --data-urlencode "arch=$arch" | jq -e --arg hash "$hash" '.update.manifest.version == "0.1.0" and .update.manifest.sha256 == $hash and .update.manifest.backendRuntime.kind == "executable-v1"'
+          done
