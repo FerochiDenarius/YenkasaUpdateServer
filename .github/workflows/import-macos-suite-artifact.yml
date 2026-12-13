@@ -1,6 +1,10 @@
 name: Import verified Suite macOS installer to draft
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/release-requests/macos-import.json'
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -36,13 +40,33 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Validate source run and inputs
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+      - name: Resolve explicit import request
         env:
-          GH_TOKEN: ${{ secrets.SUITE_ARTIFACT_READ_TOKEN }}
           RUN_ID: ${{ inputs.source_run_id }}
           COMMIT: ${{ inputs.source_commit }}
           SHA256: ${{ inputs.sha256 }}
           VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            request=.github/release-requests/macos-import.json
+            RUN_ID=$(jq -er '.source_run_id | strings' "$request")
+            COMMIT=$(jq -er '.source_commit | strings' "$request")
+            SHA256=$(jq -er '.sha256 | strings' "$request")
+            VERSION=$(jq -er '.version | strings' "$request")
+          fi
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$SHA256" =~ ^[a-fA-F0-9]{64}$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          printf 'RUN_ID=%s\nCOMMIT=%s\nSHA256=%s\nVERSION=%s\n' "$RUN_ID" "$COMMIT" "$SHA256" "$VERSION" >> "$GITHUB_ENV"
+      - name: Validate source run and inputs
+        env:
+          GH_TOKEN: ${{ secrets.SUITE_ARTIFACT_READ_TOKEN }}
         run: |
           set -euo pipefail
           test -n "$GH_TOKEN" || { echo 'Configure a read-only Suite Actions token as SUITE_ARTIFACT_READ_TOKEN.'; exit 1; }
@@ -90,9 +114,6 @@ jobs:
       - name: Create a draft release with verified installer (no publication)
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.source_run_id }}
-          COMMIT: ${{ inputs.source_commit }}
-          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           tag="macos-$VERSION-review-$RUN_ID"
