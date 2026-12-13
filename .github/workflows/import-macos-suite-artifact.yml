@@ -1,0 +1,93 @@
+name: Import verified Suite macOS installer to draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Successful Suite Intel Mac validation workflow run ID
+        required: true
+        type: string
+      source_commit:
+        description: Reviewed full 40-character Suite commit SHA
+        required: true
+        type: string
+      sha256:
+        description: Reviewed SHA-256 of the PKG
+        required: true
+        type: string
+      version:
+        description: Installer version (must match the artifact)
+        required: true
+        type: string
+        default: '0.1.16'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-suite-draft-import
+  cancel-in-progress: false
+
+jobs:
+  import:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Validate source run and inputs
+        env:
+          GH_TOKEN: ${{ secrets.SUITE_ARTIFACT_READ_TOKEN }}
+          RUN_ID: ${{ inputs.source_run_id }}
+          COMMIT: ${{ inputs.source_commit }}
+          SHA256: ${{ inputs.sha256 }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo 'Configure a read-only Suite Actions token as SUITE_ARTIFACT_READ_TOKEN.'; exit 1; }
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$SHA256" =~ ^[a-fA-F0-9]{64}$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          source_repo=FerochiDenarius/YenkasaBusinessSuite
+          gh api "repos/$source_repo/actions/runs/$RUN_ID" |
+            jq -e --arg sha "$COMMIT" '
+              .head_sha == $sha and .head_branch == "dev/original-frontend-v0.1.1"
+              and .head_repository.full_name == "FerochiDenarius/YenkasaBusinessSuite"
+              and .path == ".github/workflows/macos-recovery-validation.yml"
+              and .status == "completed" and .conclusion == "success"
+              and (.event == "push" or .event == "workflow_dispatch")
+            ' >/dev/null
+          artifact="yenkasa-$VERSION-intel-mac-validation"
+          gh api --paginate "repos/$source_repo/actions/runs/$RUN_ID/artifacts" |
+            jq -es --arg name "$artifact" '
+              [ .[].artifacts[] | select(.name == $name and (.expired | not)) ]
+              | length == 1
+            ' >/dev/null
+          mkdir -p verified
+          gh run download "$RUN_ID" --repo "$source_repo" --name "$artifact" --dir verified
+          pkg="YenkasaBusinessSuite-$VERSION-x64.pkg"
+          test -f "verified/$pkg" && test ! -L "verified/$pkg"
+          test -s "verified/$pkg"
+          printf '%s  %s\n' "${SHA256,,}" "verified/$pkg" | sha256sum --check --strict
+          test "$(find verified -type f | wc -l)" -eq 2
+          test -f verified/SHA256SUMS.txt
+          # Independently check the producer checksum against the reviewed hash.
+          printf '%s  %s\n' "${SHA256,,}" "$pkg" > expected-checksum.txt
+          cmp expected-checksum.txt verified/SHA256SUMS.txt
+      - name: Create a draft release with verified installer (no publication)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.source_run_id }}
+          COMMIT: ${{ inputs.source_commit }}
+          SHA256: ${{ inputs.sha256 }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          tag="macos-$VERSION-review-$RUN_ID"
+          pkg="verified/YenkasaBusinessSuite-$VERSION-x64.pkg"
+          # Never overwrite another draft or a public release.
+          gh release create "$tag" "$pkg" --repo "$GITHUB_REPOSITORY" --draft --prerelease \
+            --target "$GITHUB_SHA" --title "macOS $VERSION validation candidate" \
+            --notes "Source Suite run: $RUN_ID; commit: $COMMIT; SHA-256: ${SHA256,,}. Test candidate, not Developer ID signed or notarized. Review before any staging publication."
+          printf '### Verified draft imported\n\nDraft tag: `%s`\n\nSHA-256: `%s`\n\nNo update server publication was performed.\n' "$tag" "${SHA256,,}" >> "$GITHUB_STEP_SUMMARY"
