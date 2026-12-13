@@ -1,6 +1,10 @@
 name: Publish macOS update to staging
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/release-requests/macos-staging-publish.json'
   workflow_dispatch:
     inputs:
       draft_tag:
@@ -37,16 +41,35 @@ jobs:
       contents: write
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      installed_version: ${{ steps.request.outputs.installed_version }}
+      version: ${{ steps.request.outputs.version }}
+      sha256: ${{ steps.request.outputs.sha256 }}
+      notes_json: ${{ steps.request.outputs.notes_json }}
     steps:
-      - name: Verify draft release and installer
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+      - name: Resolve and validate explicit staging release request
+        id: request
         env:
-          GH_TOKEN: ${{ github.token }}
           DRAFT_TAG: ${{ inputs.draft_tag }}
           INSTALLED_VERSION: ${{ inputs.installed_version }}
           VERSION: ${{ inputs.version }}
           EXPECTED_SHA256: ${{ inputs.sha256 }}
+          UPDATE_NOTES: ${{ inputs.notes }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            request=.github/release-requests/macos-staging-publish.json
+            DRAFT_TAG=$(jq -er '.draft_tag | strings' "$request")
+            INSTALLED_VERSION=$(jq -er '.installed_version | strings' "$request")
+            VERSION=$(jq -er '.version | strings' "$request")
+            EXPECTED_SHA256=$(jq -er '.sha256 | strings' "$request")
+            UPDATE_NOTES=$(jq -er '.notes | strings' "$request")
+            jq -e '.environment == "staging" and .channel == "beta" and .os == "macos" and .arch == "x64"' "$request" >/dev/null
+          fi
           DRAFT_TAG=$(printf '%s' "$DRAFT_TAG" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
           INSTALLED_VERSION=$(printf '%s' "$INSTALLED_VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
           VERSION=$(printf '%s' "$VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
@@ -55,6 +78,20 @@ jobs:
           [[ "$INSTALLED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$EXPECTED_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
+          test -n "$UPDATE_NOTES"
+          python3 - "$INSTALLED_VERSION" "$VERSION" <<'PY'
+          import sys
+          old, new = (tuple(map(int, v.split("."))) for v in sys.argv[1:])
+          if new <= old:
+              raise SystemExit("Expected an upgrade to a newer version")
+          PY
+          printf 'DRAFT_TAG=%s\nINSTALLED_VERSION=%s\nVERSION=%s\nEXPECTED_SHA256=%s\n' "$DRAFT_TAG" "$INSTALLED_VERSION" "$VERSION" "${EXPECTED_SHA256,,}" >> "$GITHUB_ENV"
+          printf 'installed_version=%s\nversion=%s\nsha256=%s\nnotes_json=%s\n' "$INSTALLED_VERSION" "$VERSION" "${EXPECTED_SHA256,,}" "$(jq -cn --arg notes "$UPDATE_NOTES" '$notes')" >> "$GITHUB_OUTPUT"
+      - name: Verify draft release and installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
           file="YenkasaBusinessSuite-${VERSION}-x64.pkg"
           asset_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
             jq -er --arg tag "$DRAFT_TAG" --arg file "$file" -s '
@@ -70,6 +107,7 @@ jobs:
           path: release/*.pkg
           if-no-files-found: error
           retention-days: 1
+          compression-level: 0
 
   publish:
     needs: collect
@@ -87,20 +125,22 @@ jobs:
       - name: Sign and publish to staging
         env:
           UPDATE_URL: https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev
-          UPDATE_NOTES: ${{ inputs.notes }}
+          UPDATE_NOTES: ${{ fromJSON(needs.collect.outputs.notes_json) }}
           UPDATE_ENVIRONMENT: staging
           UPDATE_SIGNING_KEY_ID: yenkasa-staging-2026-12-r2
           UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
           UPDATE_PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
-          VERSION: ${{ inputs.version }}
-          INSTALLED_VERSION: ${{ inputs.installed_version }}
+          VERSION: ${{ needs.collect.outputs.version }}
+          INSTALLED_VERSION: ${{ needs.collect.outputs.installed_version }}
+          EXPECTED_SHA256: ${{ needs.collect.outputs.sha256 }}
         run: |
           set -euo pipefail
           VERSION=$(printf '%s' "$VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
           INSTALLED_VERSION=$(printf '%s' "$INSTALLED_VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
           installer="release/YenkasaBusinessSuite-${VERSION}-x64.pkg"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$installer" | sha256sum --check --strict
           node scripts/publish.mjs "$installer" business-suite '' "$VERSION" beta macos x64 ''
           curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" \
             --data-urlencode application=business-suite --data-urlencode "version=$INSTALLED_VERSION" \
             --data-urlencode channel=beta --data-urlencode os=macos --data-urlencode arch=x64 \
-            | jq -e --arg version "$VERSION" --arg notes "$UPDATE_NOTES" '.update.manifest.version == $version and .update.manifest.notes == $notes'
+            | jq -e --arg version "$VERSION" --arg notes "$UPDATE_NOTES" --arg sha "$EXPECTED_SHA256" '.update.manifest | .version == $version and .notes == $notes and .sha256 == $sha and .environment == "staging" and .channel == "beta" and .os == "macos" and .arch == "x64"'
