@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       sha256:
-        description: Reviewed SHA-256 of the PKG
+        description: Reviewed SHA-256 of the GitHub artifact ZIP (not the PKG)
         required: true
         type: string
       version:
@@ -32,6 +32,7 @@ jobs:
   import:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    environment: staging
     permissions:
       contents: write
     steps:
@@ -59,28 +60,38 @@ jobs:
               and (.event == "push" or .event == "workflow_dispatch")
             ' >/dev/null
           artifact="yenkasa-$VERSION-intel-mac-validation"
-          gh api --paginate "repos/$source_repo/actions/runs/$RUN_ID/artifacts" |
-            jq -es --arg name "$artifact" '
-              [ .[].artifacts[] | select(.name == $name and (.expired | not)) ]
-              | length == 1
-            ' >/dev/null
+          artifact_id=$(gh api --paginate "repos/$source_repo/actions/runs/$RUN_ID/artifacts" |
+            jq -ers --arg name "$artifact" --arg digest "sha256:${SHA256,,}" '
+              [ .[].artifacts[] | select(.name == $name and (.expired | not) and .digest == $digest) ]
+              | if length == 1 then .[0].id else error("Expected one reviewed artifact") end
+            ')
+          gh api "repos/$source_repo/actions/artifacts/$artifact_id/zip" > artifact.zip
+          printf '%s  %s\n' "${SHA256,,}" artifact.zip | sha256sum --check --strict
           mkdir -p verified
-          gh run download "$RUN_ID" --repo "$source_repo" --name "$artifact" --dir verified
-          pkg="YenkasaBusinessSuite-$VERSION-x64.pkg"
-          test -f "verified/$pkg" && test ! -L "verified/$pkg"
-          test -s "verified/$pkg"
-          printf '%s  %s\n' "${SHA256,,}" "verified/$pkg" | sha256sum --check --strict
-          test "$(find verified -type f | wc -l)" -eq 2
-          test -f verified/SHA256SUMS.txt
-          # Independently check the producer checksum against the reviewed hash.
-          printf '%s  %s\n' "${SHA256,,}" "$pkg" > expected-checksum.txt
+          export PKG="YenkasaBusinessSuite-$VERSION-x64.pkg"
+          python3 - <<'PY'
+          import os, stat, zipfile
+          from pathlib import Path
+          expected = {os.environ["PKG"], "SHA256SUMS.txt"}
+          with zipfile.ZipFile("artifact.zip") as archive:
+              entries = archive.infolist()
+              if len(entries) != 2 or {e.filename for e in entries} != expected:
+                  raise SystemExit("Unexpected artifact contents")
+              for entry in entries:
+                  if entry.is_dir() or stat.S_ISLNK(entry.external_attr >> 16):
+                      raise SystemExit("Unexpected artifact entry type")
+                  archive.extract(entry, "verified")
+          PY
+          test -s "verified/$PKG"
+          (cd verified && sha256sum "$PKG" > ../expected-checksum.txt)
           cmp expected-checksum.txt verified/SHA256SUMS.txt
+          PKG_SHA256=$(cut -d ' ' -f 1 expected-checksum.txt)
+          echo "PKG_SHA256=$PKG_SHA256" >> "$GITHUB_ENV"
       - name: Create a draft release with verified installer (no publication)
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.source_run_id }}
           COMMIT: ${{ inputs.source_commit }}
-          SHA256: ${{ inputs.sha256 }}
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
@@ -89,5 +100,5 @@ jobs:
           # Never overwrite another draft or a public release.
           gh release create "$tag" "$pkg" --repo "$GITHUB_REPOSITORY" --draft --prerelease \
             --target "$GITHUB_SHA" --title "macOS $VERSION validation candidate" \
-            --notes "Source Suite run: $RUN_ID; commit: $COMMIT; SHA-256: ${SHA256,,}. Test candidate, not Developer ID signed or notarized. Review before any staging publication."
-          printf '### Verified draft imported\n\nDraft tag: `%s`\n\nSHA-256: `%s`\n\nNo update server publication was performed.\n' "$tag" "${SHA256,,}" >> "$GITHUB_STEP_SUMMARY"
+            --notes "Source Suite run: $RUN_ID; commit: $COMMIT; SHA-256: $PKG_SHA256. Test candidate, not Developer ID signed or notarized. Review before any staging publication."
+          printf '### Verified draft imported\n\nDraft tag: `%s`\n\nSHA-256: `%s`\n\nNo update server publication was performed.\n' "$tag" "$PKG_SHA256" >> "$GITHUB_STEP_SUMMARY"
