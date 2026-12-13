@@ -77,7 +77,7 @@ jobs:
           source_repo=FerochiDenarius/YenkasaBusinessSuite
           gh api "repos/$source_repo/actions/runs/$RUN_ID" |
             jq -e --arg sha "$COMMIT" '
-              .head_sha == $sha and .head_branch == "dev/original-frontend-v0.1.1"
+              .head_sha == $sha and (.head_branch == "dev/original-frontend-v0.1.1" or .head_branch == "fix/existing-workspace-login-v0.1.17")
               and .head_repository.full_name == "FerochiDenarius/YenkasaBusinessSuite"
               and .path == ".github/workflows/macos-recovery-validation.yml"
               and .status == "completed" and .conclusion == "success"
