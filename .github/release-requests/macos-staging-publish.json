@@ -1,0 +1,11 @@
+{
+  "draft_tag": "macos-0.1.16-review-49137150446",
+  "installed_version": "0.1.15",
+  "version": "0.1.16",
+  "sha256": "2abdd6cb0c731ff0486b46262f16660b8a92da32233607068034c9e937e4f5e6",
+  "environment": "staging",
+  "channel": "beta",
+  "os": "macos",
+  "arch": "x64",
+  "notes": "School Management database discovery and legacy workspace recovery improvements.\n- Owner verification before recovery.\n- Verified local and cloud backup restoration before workspace reconciliation.\n- Bundled PostgreSQL recovery runtime for Intel macOS.\n- Improved safeguards against mismatched workspace identities and unsafe recovery.\nStaging beta: automated validation passed; real-device testing pending. Not Apple-notarized."
+}
