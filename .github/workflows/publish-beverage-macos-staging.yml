@@ -1,0 +1,119 @@
+name: Publish verified Beverage macOS packages to staging
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/release-requests/beverage-macos-staging.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beverage-macos-staging-publication
+  cancel-in-progress: false
+
+jobs:
+  verify-and-publish:
+    runs-on: ubuntu-24.04
+    environment: staging
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify signing run provenance and artifact digest
+        env:
+          GH_TOKEN: ${{ secrets.SUITE_ARTIFACT_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          request='.github/release-requests/beverage-macos-staging.json'
+          jq -e '.environment == "staging" and .channel == "beta" and .industry == "water-drinks-manufacturing" and .version == "0.1.18" and .minimum_core_version == "0.1.18" and .platforms == ["x64","arm64"]' "$request" >/dev/null
+          repo=FerochiDenarius/YenkasaBusinessSuite
+          run=$(jq -er .signing_run_id "$request")
+          sha=$(jq -er .signing_commit "$request")
+          source_run=$(jq -er .source_validation_run_id "$request")
+          source_sha=$(jq -er .source_commit "$request")
+          id=$(jq -er .artifact_id "$request")
+          digest=$(jq -er .artifact_sha256 "$request")
+          [[ "$run" =~ ^[0-9]+$ && "$source_run" =~ ^[0-9]+$ && "$id" =~ ^[0-9]+$ && "$sha" =~ ^[a-f0-9]{40}$ && "$source_sha" =~ ^[a-f0-9]{40}$ && "$digest" =~ ^[a-f0-9]{64}$ ]]
+          gh api "repos/$repo/actions/runs/$source_run" | jq -e --arg sha "$source_sha" '.head_sha == $sha and .head_branch == "dev/school-builders-performance-v0.1.17" and .head_repository.full_name == "FerochiDenarius/YenkasaBusinessSuite" and .path == ".github/workflows/microservice-host-tests.yml" and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$sha" '.head_sha == $sha and .head_branch == "dev/school-builders-performance-v0.1.17" and .head_repository.full_name == "FerochiDenarius/YenkasaBusinessSuite" and .path == ".github/workflows/sign-beverage-staging.yml" and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "repos/$repo/actions/runs/$run/artifacts?per_page=100" | jq -e --argjson id "$id" --arg digest "sha256:$digest" --arg name "beverage-staging-signed-run-$source_run" --arg sha "$sha" '[.artifacts[] | select(.id == $id and .name == $name and .digest == $digest and (.expired | not) and .workflow_run.head_sha == $sha)] | length == 1' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$id/zip" > signed.zip
+          printf '%s  %s\n' "$digest" signed.zip | sha256sum --check --strict
+          python3 - <<'PY'
+          import stat, zipfile
+          from pathlib import Path
+          expected = {"PROVENANCE.txt", "SHA256SUMS.txt", "industry-registry.staging.json", "industry-registry.base.json"}
+          for platform, arch in [("darwin","x64"),("darwin","arm64"),("win32","x64")]:
+              expected.add(f"drinks-manufacturing-0.1.18-{platform}-{arch}.tar.gz")
+              expected.add(f"drinks-manufacturing-{platform}-{arch}.backend.json")
+          root = Path("verified")
+          root.mkdir()
+          with zipfile.ZipFile("signed.zip") as archive:
+              entries = archive.infolist()
+              if len(entries) != len(expected) or {e.filename for e in entries} != expected:
+                  raise SystemExit("Unexpected signed artifact contents")
+              for entry in entries:
+                  if entry.is_dir() or stat.S_ISLNK(entry.external_attr >> 16):
+                      raise SystemExit("Unexpected artifact entry type")
+                  archive.extract(entry, root)
+          PY
+          grep -Fx "source_run_id=$source_run" verified/PROVENANCE.txt
+          grep -Fx "source_commit=$source_sha" verified/PROVENANCE.txt
+          grep -Fx 'signing_key_id=yenkasa-industry-2026-01' verified/PROVENANCE.txt
+          (cd verified && sha256sum --check --strict SHA256SUMS.txt)
+      - name: Verify signed industry manifest and native backend descriptors
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { createHash, createPublicKey, verify } from 'node:crypto';
+          import { createReadStream } from 'node:fs';
+          import { readFile, stat } from 'node:fs/promises';
+          import { canonicalJson } from './src/protocol.mjs';
+          const read = async name => JSON.parse(await readFile('verified/' + name, 'utf8'));
+          const registry = await read('industry-registry.staging.json');
+          const entries = registry.packages.filter(p => p.industryId === 'BEVERAGE_WATER_MANUFACTURING');
+          if (registry.schemaVersion !== 1 || entries.length !== 1) throw Error('Unexpected registry');
+          const {signature, ...manifest} = entries[0];
+          const key = createPublicKey('-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAnj1cc6tc89f0hRj8HV7gw5Yj24dezgBzWCmjknDUclE=\n-----END PUBLIC KEY-----\n');
+          if (signature.algorithm !== 'Ed25519' || signature.keyId !== 'yenkasa-industry-2026-01' || !verify(null, Buffer.from(canonicalJson(manifest)), key, Buffer.from(signature.value, 'base64'))) throw Error('Invalid industry signature');
+          if (manifest.version !== '0.1.18' || manifest.minimumCoreVersion !== '0.1.18' || manifest.migrationVersion !== '0006_cloud_delivery' || manifest.packageName !== 'drinks-manufacturing' || manifest.assets.length !== 3) throw Error('Unexpected package metadata');
+          for (const arch of ['x64','arm64']) {
+            const entries = manifest.assets.filter(a => a.operatingSystem === 'macos' && a.architecture === arch);
+            if (entries.length !== 1) throw Error('Missing native macOS asset');
+            const asset = entries[0];
+            const name = 'drinks-manufacturing-0.1.18-darwin-' + arch + '.tar.gz';
+            const path = 'verified/' + name;
+            const descriptor = await read('drinks-manufacturing-darwin-' + arch + '.backend.json');
+            if (descriptor.kind !== 'executable-v1' || descriptor.platform !== 'darwin' || descriptor.architecture !== arch || descriptor.entryPoint !== 'backend/runtime' || !/^[a-f0-9]{64}$/.test(descriptor.sha256) || canonicalJson(descriptor) !== canonicalJson(asset.backendRuntime)) throw Error('Invalid backend descriptor');
+            if (!asset.downloadUrl.endsWith('/' + name) || asset.packageSizeBytes !== (await stat(path)).size) throw Error('Incorrect asset');
+            const hash = createHash('sha256');
+            for await (const chunk of createReadStream(path)) hash.update(chunk);
+            if (hash.digest('hex') !== asset.sha256) throw Error('Package hash mismatch');
+          }
+          JS
+      - name: Publish only the macOS Beverage beta manifests
+        env:
+          UPDATE_URL: https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev
+          UPDATE_ENVIRONMENT: staging
+          UPDATE_SIGNING_KEY_ID: yenkasa-staging-2026-12-r2
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+          UPDATE_PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          export UPDATE_NOTES="$(jq -er .notes '.github/release-requests/beverage-macos-staging.json')"
+          curl --fail --silent --show-error "$UPDATE_URL/health" | jq -e '.ok == true and .environment == "staging"' >/dev/null
+          for arch in x64 arm64; do
+            file="verified/drinks-manufacturing-0.1.18-darwin-$arch.tar.gz"
+            descriptor="verified/drinks-manufacturing-darwin-$arch.backend.json"
+            sha=$(sha256sum "$file" | cut -d ' ' -f1)
+            node scripts/publish.mjs "$file" business-suite water-drinks-manufacturing 0.1.18 beta macos "$arch" 0.1.18 "$descriptor"
+            curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" --data-urlencode application=business-suite --data-urlencode industry=water-drinks-manufacturing --data-urlencode version=0.0.0 --data-urlencode coreVersion=0.1.18 --data-urlencode channel=beta --data-urlencode os=macos --data-urlencode "arch=$arch" | jq -e --arg arch "$arch" --arg sha "$sha" --slurpfile descriptor "$descriptor" '.update.manifest | .version == "0.1.18" and .minimumCoreVersion == "0.1.18" and .environment == "staging" and .channel == "beta" and .industry == "water-drinks-manufacturing" and .os == "macos" and .arch == $arch and .sha256 == $sha and .backendRuntime == $descriptor[0]'
+            printf 'Published verified Beverage macOS %s v0.1.18\n' "$arch" >> "$GITHUB_STEP_SUMMARY"
+          done

@@ -1,0 +1,18 @@
+{
+  "environment": "staging",
+  "channel": "beta",
+  "industry": "water-drinks-manufacturing",
+  "version": "0.1.18",
+  "minimum_core_version": "0.1.18",
+  "platforms": [
+    "x64",
+    "arm64"
+  ],
+  "source_validation_run_id": "49326040586",
+  "source_commit": "139749bb7059765f4ee611eac5fc52c937820041",
+  "signing_run_id": "49329776685",
+  "signing_commit": "7302add3a7969c51e634fd85e41dabec6c78009c",
+  "artifact_id": 16776707074,
+  "artifact_sha256": "a73af7480b720f54af430e6b8af1846383dd2b00e9297ba157fcb79ee98109a3",
+  "notes": "Beverage v0.1.18 staging test update for native macOS. Updated backend migration compatibility and cloud delivery revision. Requires Business Suite 0.1.18."
+}

@@ -21,7 +21,7 @@ const manifest = {
   minimumCoreVersion: minimumCoreVersion || null, mandatorySecurityUpdate: UPDATE_MANDATORY === 'true',
   notes: UPDATE_NOTES, filename: basename(file), size: (await stat(file)).size, sha256: hash.digest('hex'),
 };
-if (industry === 'drinks-manufacturing') {
+if (['drinks-manufacturing', 'water-drinks-manufacturing'].includes(industry)) {
   if (!backendDescriptor) throw new Error('Beverage backend descriptor required');
   const backend = JSON.parse(await readFile(backendDescriptor, 'utf8'));
   const expectedPlatform = os === 'windows' ? 'win32' : 'darwin';
