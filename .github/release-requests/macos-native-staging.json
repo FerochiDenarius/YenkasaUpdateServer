@@ -2,20 +2,20 @@
   "environment": "staging",
   "channel": "beta",
   "os": "macos",
-  "version": "0.1.17",
-  "installed_version": "0.1.16",
-  "source_run_id": "49168668923",
-  "source_commit": "7120067841fbc8909a990bce6dff83aad0ae563b",
+  "version": "0.1.18",
+  "installed_version": "0.1.17",
+  "source_run_id": "49326040703",
+  "source_commit": "139749bb7059765f4ee611eac5fc52c937820041",
   "source_branch": "dev/school-builders-performance-v0.1.17",
   "artifacts": {
     "x64": {
-      "id": 16699436337,
-      "sha256": "d75cd852b24812d5d766373faa8975073460f5fe841ea6a1a6e462c3eafbd167"
+      "id": 16774164369,
+      "sha256": "54e0930abbe0a4d4bdb735d9fc58419d43c6e3bd8c4069232a595f164405c3cd"
     },
     "arm64": {
-      "id": 16698019376,
-      "sha256": "168b3fa489cb54949cd5085d17b26870839bbd1a46f93f043e675a3f15e7b9e4"
+      "id": 16776075060,
+      "sha256": "88e32acd556460dc01d1ac280cb3a9469651713f1e6c426b9d5ccafb95db1955"
     }
   },
-  "notes": "Improved School Management and Builders Stock performance, corrected industry switching and database configuration persistence, and removed obsolete database recovery behavior. macOS Intel and Apple Silicon staging update. Installer is not Developer ID signed or notarized."
+  "notes": "Staging test release: improved packaged runtime startup diagnostics, Beverage backend migration compatibility checks and workspace startup validation. Signed Beverage industry update is a separate release. macOS installer is not Developer ID signed or notarized."
 }
