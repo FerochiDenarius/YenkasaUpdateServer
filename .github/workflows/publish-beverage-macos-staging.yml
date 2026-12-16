@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           test -n "$GH_TOKEN"
           request='.github/release-requests/beverage-macos-staging.json'
-          jq -e '.environment == "staging" and .channel == "beta" and .industry == "water-drinks-manufacturing" and .version == "0.1.18" and .minimum_core_version == "0.1.18" and .platforms == ["x64","arm64"]' "$request" >/dev/null
+          jq -e '.environment == "staging" and .channel == "beta" and .industry == "water-drinks-manufacturing" and .version == "0.1.19" and .minimum_core_version == "0.1.19" and .platforms == ["x64","arm64"]' "$request" >/dev/null
           repo=FerochiDenarius/YenkasaBusinessSuite
           run=$(jq -er .signing_run_id "$request")
           sha=$(jq -er .signing_commit "$request")
@@ -41,8 +41,12 @@ jobs:
           id=$(jq -er .artifact_id "$request")
           digest=$(jq -er .artifact_sha256 "$request")
           [[ "$run" =~ ^[0-9]+$ && "$source_run" =~ ^[0-9]+$ && "$id" =~ ^[0-9]+$ && "$sha" =~ ^[a-f0-9]{40}$ && "$source_sha" =~ ^[a-f0-9]{40}$ && "$digest" =~ ^[a-f0-9]{64}$ ]]
-          gh api "repos/$repo/actions/runs/$source_run" | jq -e --arg sha "$source_sha" '.head_sha == $sha and .head_branch == "dev/school-builders-performance-v0.1.17" and .head_repository.full_name == "FerochiDenarius/YenkasaBusinessSuite" and .path == ".github/workflows/microservice-host-tests.yml" and .status == "completed" and .conclusion == "success"' >/dev/null
-          gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$sha" '.head_sha == $sha and .head_branch == "dev/school-builders-performance-v0.1.17" and .head_repository.full_name == "FerochiDenarius/YenkasaBusinessSuite" and .path == ".github/workflows/sign-beverage-staging.yml" and .status == "completed" and .conclusion == "success"' >/dev/null
+          test "$run" = 49739955361
+          test "$source_run" = 49653227725
+          test "$sha" = 001248030f34d049a4d728e80becea1f02368478
+          test "$source_sha" = 171e590faf93e6b5757cf21c573739b1f0ab6249
+          gh api "repos/$repo/actions/runs/$source_run" | jq -e --arg sha "$source_sha" '.head_sha == $sha and .head_branch == "release/v0.1.19-codex-approved" and .head_repository.full_name == "FerochiDenarius/YenkasaBusinessSuite" and .path == ".github/workflows/microservice-host-tests.yml" and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$sha" '.head_sha == $sha and .head_branch == "release/v0.1.19-codex-approved" and .head_repository.full_name == "FerochiDenarius/YenkasaBusinessSuite" and .path == ".github/workflows/sign-beverage-staging.yml" and .status == "completed" and .conclusion == "success"' >/dev/null
           gh api "repos/$repo/actions/runs/$run/artifacts?per_page=100" | jq -e --argjson id "$id" --arg digest "sha256:$digest" --arg name "beverage-staging-signed-run-$source_run" --arg sha "$sha" '[.artifacts[] | select(.id == $id and .name == $name and .digest == $digest and (.expired | not) and .workflow_run.head_sha == $sha)] | length == 1' >/dev/null
           gh api "repos/$repo/actions/artifacts/$id/zip" > signed.zip
           printf '%s  %s\n' "$digest" signed.zip | sha256sum --check --strict
@@ -51,7 +55,7 @@ jobs:
           from pathlib import Path
           expected = {"PROVENANCE.txt", "SHA256SUMS.txt", "industry-registry.staging.json", "industry-registry.base.json"}
           for platform, arch in [("darwin","x64"),("darwin","arm64"),("win32","x64")]:
-              expected.add(f"drinks-manufacturing-0.1.18-{platform}-{arch}.tar.gz")
+              expected.add(f"drinks-manufacturing-0.1.19-{platform}-{arch}.tar.gz")
               expected.add(f"drinks-manufacturing-{platform}-{arch}.backend.json")
           root = Path("verified")
           root.mkdir()
@@ -83,12 +87,12 @@ jobs:
           const {signature, ...manifest} = entries[0];
           const key = createPublicKey('-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAnj1cc6tc89f0hRj8HV7gw5Yj24dezgBzWCmjknDUclE=\n-----END PUBLIC KEY-----\n');
           if (signature.algorithm !== 'Ed25519' || signature.keyId !== 'yenkasa-industry-2026-01' || !verify(null, Buffer.from(canonicalJson(manifest)), key, Buffer.from(signature.value, 'base64'))) throw Error('Invalid industry signature');
-          if (manifest.version !== '0.1.18' || manifest.minimumCoreVersion !== '0.1.18' || manifest.migrationVersion !== '0006_cloud_delivery' || manifest.packageName !== 'drinks-manufacturing' || manifest.assets.length !== 3) throw Error('Unexpected package metadata');
+          if (manifest.version !== '0.1.19' || manifest.minimumCoreVersion !== '0.1.19' || manifest.migrationVersion !== '0006_cloud_delivery' || manifest.packageName !== 'drinks-manufacturing' || manifest.assets.length !== 3) throw Error('Unexpected package metadata');
           for (const arch of ['x64','arm64']) {
             const entries = manifest.assets.filter(a => a.operatingSystem === 'macos' && a.architecture === arch);
             if (entries.length !== 1) throw Error('Missing native macOS asset');
             const asset = entries[0];
-            const name = 'drinks-manufacturing-0.1.18-darwin-' + arch + '.tar.gz';
+            const name = 'drinks-manufacturing-0.1.19-darwin-' + arch + '.tar.gz';
             const path = 'verified/' + name;
             const descriptor = await read('drinks-manufacturing-darwin-' + arch + '.backend.json');
             if (descriptor.kind !== 'executable-v1' || descriptor.platform !== 'darwin' || descriptor.architecture !== arch || descriptor.entryPoint !== 'backend/runtime' || !/^[a-f0-9]{64}$/.test(descriptor.sha256) || canonicalJson(descriptor) !== canonicalJson(asset.backendRuntime)) throw Error('Invalid backend descriptor');
@@ -110,10 +114,10 @@ jobs:
           export UPDATE_NOTES="$(jq -er .notes '.github/release-requests/beverage-macos-staging.json')"
           curl --fail --silent --show-error "$UPDATE_URL/health" | jq -e '.ok == true and .environment == "staging"' >/dev/null
           for arch in x64 arm64; do
-            file="verified/drinks-manufacturing-0.1.18-darwin-$arch.tar.gz"
+            file="verified/drinks-manufacturing-0.1.19-darwin-$arch.tar.gz"
             descriptor="verified/drinks-manufacturing-darwin-$arch.backend.json"
             sha=$(sha256sum "$file" | cut -d ' ' -f1)
-            node scripts/publish.mjs "$file" business-suite water-drinks-manufacturing 0.1.18 beta macos "$arch" 0.1.18 "$descriptor"
-            curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" --data-urlencode application=business-suite --data-urlencode industry=water-drinks-manufacturing --data-urlencode version=0.0.0 --data-urlencode coreVersion=0.1.18 --data-urlencode channel=beta --data-urlencode os=macos --data-urlencode "arch=$arch" | jq -e --arg arch "$arch" --arg sha "$sha" --slurpfile descriptor "$descriptor" '.update.manifest | .version == "0.1.18" and .minimumCoreVersion == "0.1.18" and .environment == "staging" and .channel == "beta" and .industry == "water-drinks-manufacturing" and .os == "macos" and .arch == $arch and .sha256 == $sha and .backendRuntime == $descriptor[0]'
-            printf 'Published verified Beverage macOS %s v0.1.18\n' "$arch" >> "$GITHUB_STEP_SUMMARY"
+            node scripts/publish.mjs "$file" business-suite water-drinks-manufacturing 0.1.19 beta macos "$arch" 0.1.19 "$descriptor"
+            curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" --data-urlencode application=business-suite --data-urlencode industry=water-drinks-manufacturing --data-urlencode version=0.0.0 --data-urlencode coreVersion=0.1.19 --data-urlencode channel=beta --data-urlencode os=macos --data-urlencode "arch=$arch" | jq -e --arg arch "$arch" --arg sha "$sha" --slurpfile descriptor "$descriptor" '.update.manifest | .version == "0.1.19" and .minimumCoreVersion == "0.1.19" and .environment == "staging" and .channel == "beta" and .industry == "water-drinks-manufacturing" and .os == "macos" and .arch == $arch and .sha256 == $sha and .backendRuntime == $descriptor[0]'
+            printf 'Published verified Beverage macOS %s v0.1.19\n' "$arch" >> "$GITHUB_STEP_SUMMARY"
           done

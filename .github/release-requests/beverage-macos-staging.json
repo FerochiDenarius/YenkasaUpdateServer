@@ -2,17 +2,17 @@
   "environment": "staging",
   "channel": "beta",
   "industry": "water-drinks-manufacturing",
-  "version": "0.1.18",
-  "minimum_core_version": "0.1.18",
+  "version": "0.1.19",
+  "minimum_core_version": "0.1.19",
   "platforms": [
     "x64",
     "arm64"
   ],
-  "source_validation_run_id": "49326040586",
-  "source_commit": "139749bb7059765f4ee611eac5fc52c937820041",
-  "signing_run_id": "49329776685",
-  "signing_commit": "7302add3a7969c51e634fd85e41dabec6c78009c",
-  "artifact_id": 16776707074,
-  "artifact_sha256": "a73af7480b720f54af430e6b8af1846383dd2b00e9297ba157fcb79ee98109a3",
-  "notes": "Beverage v0.1.18 staging test update for native macOS. Updated backend migration compatibility and cloud delivery revision. Requires Business Suite 0.1.18."
+  "source_validation_run_id": "49653227725",
+  "source_commit": "171e590faf93e6b5757cf21c573739b1f0ab6249",
+  "signing_run_id": "49739955361",
+  "signing_commit": "001248030f34d049a4d728e80becea1f02368478",
+  "artifact_id": 16972570059,
+  "artifact_sha256": "9be9bba1fc4b47e9781bb24b7c3342d7760ed3f7967d0f0c9f83ef7f37a4ed37",
+  "notes": "Beverage Manufacturing v0.1.19 for macOS, built and signed from the approved Business Suite baseline b7e6531. Native runtime and backend descriptor verified; requires Business Suite 0.1.19."
 }
