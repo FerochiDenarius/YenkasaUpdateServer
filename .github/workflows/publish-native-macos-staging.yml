@@ -32,14 +32,15 @@ jobs:
           set -euo pipefail
           test -n "$GH_TOKEN"
           request='.github/release-requests/macos-native-staging.json'
-          jq -e '.environment == "staging" and .channel == "beta" and .os == "macos" and .version == "0.1.18" and .installed_version == "0.1.17" and (.artifacts | keys) == ["arm64","x64"] and (.notes | type == "string" and length > 0)' "$request" >/dev/null
+          jq -e '.environment == "staging" and .channel == "beta" and .os == "macos" and .version == "0.1.19" and .installed_version == "0.1.18" and (.artifacts | keys) == ["arm64","x64"] and (.notes | type == "string" and length > 0)' "$request" >/dev/null
           repo=FerochiDenarius/YenkasaBusinessSuite
           run=$(jq -er .source_run_id "$request")
           commit=$(jq -er .source_commit "$request")
           branch=$(jq -er .source_branch "$request")
           [[ "$run" =~ ^[0-9]+$ ]]
-          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
-          test "$branch" = dev/school-builders-performance-v0.1.17
+          test "$commit" = 171e590faf93e6b5757cf21c573739b1f0ab6249
+          test "$run" = 49653227639
+          test "$branch" = release/v0.1.19-codex-approved
           gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$commit" --arg branch "$branch" '.head_sha == $sha and .head_branch == $branch and .head_repository.full_name == "FerochiDenarius/YenkasaBusinessSuite" and .path == ".github/workflows/macos-recovery-validation.yml" and .status == "completed" and .conclusion == "success"' >/dev/null
           gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" | jq -e '(.jobs | length) == 2 and all(.jobs[]; .conclusion == "success" and any(.steps[]; .name == "Open a genuine packaged workspace and verify authenticated runtime health" and .conclusion == "success")) and any(.jobs[]; .name | contains("macos-15-intel, x64,")) and any(.jobs[]; .name | contains("macos-15, arm64,"))' >/dev/null
           gh api "repos/$repo/actions/runs/$run/artifacts?per_page=100" > artifacts.json
@@ -49,11 +50,11 @@ jobs:
             digest=$(jq -er --arg arch "$arch" '.artifacts[$arch].sha256' "$request")
             [[ "$id" =~ ^[0-9]+$ ]]
             [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
-            name="yenkasa-0.1.18-macos-$arch-validation"
+            name="yenkasa-0.1.19-macos-$arch-validation"
             jq -e --argjson id "$id" --arg name "$name" --arg digest "sha256:$digest" --arg sha "$commit" '[.artifacts[] | select(.id == $id and .name == $name and .digest == $digest and (.expired | not) and .workflow_run.head_sha == $sha)] | length == 1' artifacts.json >/dev/null
             gh api "repos/$repo/actions/artifacts/$id/zip" > "$arch.zip"
             printf '%s  %s\n' "$digest" "$arch.zip" | sha256sum --check --strict
-            export ARCH="$arch" PKG="YenkasaBusinessSuite-0.1.18-$arch.pkg"
+            export ARCH="$arch" PKG="YenkasaBusinessSuite-0.1.19-$arch.pkg"
             python3 - <<'PY'
           import os, stat, zipfile
           from pathlib import Path
@@ -77,11 +78,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=macos-0.1.18-review-49326040703
-          gh release create "$tag" verified/x64/*.pkg verified/arm64/*.pkg --repo "$GITHUB_REPOSITORY" --draft --prerelease --target "$GITHUB_SHA" --title "macOS 0.1.18 verified staging candidates" --notes "Source Suite run 49326040703; commit 139749bb7059765f4ee611eac5fc52c937820041. Both archive and installer checksums verified. Unsigned and unnotarized macOS candidates for staging."
+          tag=macos-0.1.19-review-49653227639
+          gh release create "$tag" verified/x64/*.pkg verified/arm64/*.pkg --repo "$GITHUB_REPOSITORY" --draft --prerelease --target "$GITHUB_SHA" --title "macOS 0.1.19 verified staging candidates" --notes "Source Suite run 49653227639; commit 171e590faf93e6b5757cf21c573739b1f0ab6249. Both archive and installer checksums verified. Unsigned and unnotarized macOS candidates for staging."
       - uses: actions/upload-artifact@v4
         with:
-          name: verified-native-macos-0.1.18
+          name: verified-native-macos-0.1.19
           path: verified/
           if-no-files-found: error
           compression-level: 0
@@ -101,7 +102,7 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@v4
         with:
-          name: verified-native-macos-0.1.18
+          name: verified-native-macos-0.1.19
           path: verified
       - name: Verify both packages again, then sign and publish staging only
         env:
@@ -116,13 +117,13 @@ jobs:
           export UPDATE_NOTES="$(jq -er .notes "$request")"
           curl --fail --silent --show-error "$UPDATE_URL/health" | jq -e '.ok == true and .environment == "staging"' >/dev/null
           for arch in x64 arm64; do
-            file="YenkasaBusinessSuite-0.1.18-$arch.pkg"
+            file="YenkasaBusinessSuite-0.1.19-$arch.pkg"
             (cd "verified/$arch" && sha256sum "$file" > expected.txt && cmp expected.txt SHA256SUMS.txt)
           done
           for arch in x64 arm64; do
-            file="verified/$arch/YenkasaBusinessSuite-0.1.18-$arch.pkg"
+            file="verified/$arch/YenkasaBusinessSuite-0.1.19-$arch.pkg"
             sha=$(sha256sum "$file" | cut -d ' ' -f1)
-            node scripts/publish.mjs "$file" business-suite '' 0.1.18 beta macos "$arch" ''
-            curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" --data-urlencode application=business-suite --data-urlencode version=0.1.17 --data-urlencode channel=beta --data-urlencode os=macos --data-urlencode "arch=$arch" | jq -e --arg arch "$arch" --arg sha "$sha" --arg notes "$UPDATE_NOTES" '.update.manifest | .version == "0.1.18" and .environment == "staging" and .channel == "beta" and .os == "macos" and .arch == $arch and .sha256 == $sha and .notes == $notes'
-            printf 'Published and verified macOS %s v0.1.18\n' "$arch" >> "$GITHUB_STEP_SUMMARY"
+            node scripts/publish.mjs "$file" business-suite '' 0.1.19 beta macos "$arch" ''
+            curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" --data-urlencode application=business-suite --data-urlencode version=0.1.18 --data-urlencode channel=beta --data-urlencode os=macos --data-urlencode "arch=$arch" | jq -e --arg arch "$arch" --arg sha "$sha" --arg notes "$UPDATE_NOTES" '.update.manifest | .version == "0.1.19" and .environment == "staging" and .channel == "beta" and .os == "macos" and .arch == $arch and .sha256 == $sha and .notes == $notes'
+            printf 'Published and verified macOS %s v0.1.19\n' "$arch" >> "$GITHUB_STEP_SUMMARY"
           done

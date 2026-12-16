@@ -2,20 +2,20 @@
   "environment": "staging",
   "channel": "beta",
   "os": "macos",
-  "version": "0.1.18",
-  "installed_version": "0.1.17",
-  "source_run_id": "49326040703",
-  "source_commit": "139749bb7059765f4ee611eac5fc52c937820041",
-  "source_branch": "dev/school-builders-performance-v0.1.17",
+  "version": "0.1.19",
+  "installed_version": "0.1.18",
+  "source_run_id": "49653227639",
+  "source_commit": "171e590faf93e6b5757cf21c573739b1f0ab6249",
+  "source_branch": "release/v0.1.19-codex-approved",
   "artifacts": {
     "x64": {
-      "id": 16774164369,
-      "sha256": "54e0930abbe0a4d4bdb735d9fc58419d43c6e3bd8c4069232a595f164405c3cd"
+      "id": 16932083175,
+      "sha256": "0f1e4ef8e6de5645b1165afc936339bc0b36af53ee46c46490f0d39cec1b2149"
     },
     "arm64": {
-      "id": 16776075060,
-      "sha256": "88e32acd556460dc01d1ac280cb3a9469651713f1e6c426b9d5ccafb95db1955"
+      "id": 16932659477,
+      "sha256": "3af3b1d8024120c09091d2b440574b4a9fec0e94dd629c29ff89a4972639c0b2"
     }
   },
-  "notes": "Staging test release: improved packaged runtime startup diagnostics, Beverage backend migration compatibility checks and workspace startup validation. Signed Beverage industry update is a separate release. macOS installer is not Developer ID signed or notarized."
+  "notes": "Business Suite v0.1.19: English and French interface with saved language preference; improved recognition of existing named local workspace databases. Approved application source b7e6531. macOS installers are unsigned and not notarized."
 }
