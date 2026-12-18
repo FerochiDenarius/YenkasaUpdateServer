@@ -9,6 +9,16 @@ export function canonicalJson(value) {
 
 export const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const sha256 = /^[a-f0-9]{64}$/;
+const sha512Base64 = /^[A-Za-z0-9+/]{86}==$/;
+export function validSha512(value) {
+  if (typeof value !== 'string' || !sha512Base64.test(value)) return false;
+  try {
+    const decoded = atob(value);
+    return decoded.length === 64 && btoa(decoded) === value;
+  } catch {
+    return false;
+  }
+}
 export const platform = (os, arch) =>
   (os === 'windows' && arch === 'x64') ||
   (os === 'macos' && ['x64', 'arm64'].includes(arch));

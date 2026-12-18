@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -76,6 +76,10 @@ try {
     assert.equal(withdrawn.status, 404);
     console.log('Verified publication, interrupted download recovery, compatibility and withdrawal or revocation for ' + [os, arch, industry].join(' ').trim());
   }
+
+  // Electron feed fixtures are tested locally.
+  // Never publish synthetic customer installers.
+
 } finally {
   await rm(directory, { recursive: true, force: true });
 }
