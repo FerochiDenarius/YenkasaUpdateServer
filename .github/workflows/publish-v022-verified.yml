@@ -1,0 +1,144 @@
+name: Publish verified v0.1.22 beta installers
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v022-verified.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: business-suite-v022-staging-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e0f3ed2a633b1280f4eae518c22825bff0ad0ce6
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify exact Suite source, CI, native packaging and signed Windows artifacts
+        env:
+          GH_TOKEN: ${{ secrets.SUITE_ARTIFACT_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          # Pin the previously validated SHA-512-aware publisher; fail before any upload if it is absent.
+          grep -F "sha512: sha512Base64" scripts/publish.mjs
+          export SOURCE_REPO=FerochiDenarius/YenkasaBusinessSuite
+          export SOURCE_RUN=50466102578
+          export SOURCE_COMMIT=6567a937ef9591f79cb137efd1f4e698362b5ed5
+          ci_run=50466102422
+          gh api "repos/$SOURCE_REPO/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$SOURCE_COMMIT" '.head_sha == $sha and .head_branch == "dev/school-fees-v0.1.20" and .head_repository.full_name == "FerochiDenarius/YenkasaBusinessSuite" and .path == ".github/workflows/build-v022-installers.yml" and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$SOURCE_REPO/actions/runs/$ci_run" | jq -e --arg sha "$SOURCE_COMMIT" '.head_sha == $sha and .path == ".github/workflows/ci.yml" and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$SOURCE_REPO/actions/runs/$SOURCE_RUN/jobs?per_page=100" | jq -e '
+            (.jobs | length) == 3 and all(.jobs[]; .conclusion == "success")
+            and any(.jobs[]; .id == 155716494106 and .name == "windows-x64" and any(.steps[]; .name == "Sign and verify Windows staging packages" and .conclusion == "success") and any(.steps[]; .name == "Generate Windows SHA512 checksums" and .conclusion == "success"))
+            and any(.jobs[]; .id == 155716494062 and (.name | contains("macos-15-intel, x64")) and any(.steps[]; .name == "Open a genuine packaged workspace and verify authenticated runtime health" and .conclusion == "success"))
+            and any(.jobs[]; .id == 155716493841 and (.name | contains("macos-15, arm64")) and any(.steps[]; .name == "Open a genuine packaged workspace and verify authenticated runtime health" and .conclusion == "success"))'
+          cat > reviewed-artifacts.json <<'JSON'
+          [{"name":"Yenkasa-v0.1.22-Windows-x64","target":"windows-x64","files":["YenkasaBusinessSuite-0.1.22-x64.exe","YenkasaBusinessSuite-StagingUpgrade-0.1.20-to-0.1.22-x64.exe"],"id":17301206219,"digest":"55d7bd410183dce7e908117b808df2838081cf1304c0bea195a85ab130c716ef"},{"name":"yenkasa-0.1.22-macos-x64-validation","target":"macos-x64","files":["YenkasaBusinessSuite-0.1.22-x64.pkg"],"id":17301605276,"digest":"c308c817b7f8f637fc2664f0a540a95d371754af3a991431b030766c135e0ccc"},{"name":"yenkasa-0.1.22-macos-arm64-validation","target":"macos-arm64","files":["YenkasaBusinessSuite-0.1.22-arm64.pkg"],"id":17301171186,"digest":"dbe865a9968cf31f476ec61d4ff97d7ad03177387d8f43ece26d9bc9acf065fb"}]
+          JSON
+          python3 - <<'PY'
+          import hashlib, json, os, stat, subprocess, zipfile
+          from pathlib import Path
+
+          repo = os.environ["SOURCE_REPO"]
+          run = int(os.environ["SOURCE_RUN"])
+          commit = os.environ["SOURCE_COMMIT"]
+          specs = json.loads(Path("reviewed-artifacts.json").read_text())
+          for spec in specs:
+              artifact_id, digest = spec["id"], spec["digest"]
+              data = json.loads(subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/actions/artifacts/{artifact_id}"]))
+              assert data["name"] == spec["name"] and not data["expired"], "Unexpected artifact"
+              assert data["digest"] == "sha256:" + digest, "Unexpected artifact digest"
+              assert data["workflow_run"]["id"] == run and data["workflow_run"]["head_sha"] == commit, "Unexpected artifact source"
+              dest = Path("verified") / spec["target"]
+              dest.mkdir(parents=True)
+              archive_path = dest / "artifact.zip"
+              with archive_path.open("wb") as f:
+                  subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{artifact_id}/zip"], stdout=f, check=True)
+              with archive_path.open("rb") as f:
+                  assert hashlib.file_digest(f, "sha256").hexdigest() == digest, "Artifact archive checksum mismatch"
+              names = set(spec["files"])
+              checks = {"SHA256SUMS.txt"} | ({"SHA512SUMS.txt"} if spec["target"] == "windows-x64" else set())
+              expected = names | checks
+              with zipfile.ZipFile(archive_path) as archive:
+                  entries = archive.infolist()
+                  assert len(entries) == len(expected) and {entry.filename for entry in entries} == expected, "Unexpected archive contents"
+                  for entry in entries:
+                      assert not entry.is_dir() and not stat.S_ISLNK(entry.external_attr >> 16), "Invalid archive entry"
+                      archive.extract(entry, dest)
+              for checksum in checks:
+                  algo = "sha256" if checksum == "SHA256SUMS.txt" else "sha512"
+                  values = {}
+                  for line in (dest / checksum).read_text(encoding="utf-8-sig").splitlines():
+                      hashed, name = line.split(maxsplit=1)
+                      assert name in names and name not in values, "Unexpected checksum entry"
+                      values[name] = hashed.lower()
+                  assert set(values) == names, "Missing installer checksums"
+                  for name in names:
+                      with (dest / name).open("rb") as f:
+                          actual = hashlib.file_digest(f, algo).hexdigest()
+                      assert actual == values[name], f"Checksum mismatch for {name}"
+                      print(algo, name, actual)
+              archive_path.unlink()
+          PY
+      - name: Publish verified installers to staging beta and verify update manifests
+        env:
+          UPDATE_URL: https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev
+          UPDATE_ENVIRONMENT: staging
+          UPDATE_SIGNING_KEY_ID: yenkasa-staging-2026-12-r2
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+          UPDATE_PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
+          UPDATE_NOTES: "Fixed teacher access to assigned class and subject assessment registers, improved legacy class and staff matching, prevented dropped teacher assignments, and moved Terminal Reports to Academic Reports. Includes school fee synchronization and configurable assessments from v0.1.20."
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error "$UPDATE_URL/health" | jq -e '.ok == true and .environment == "staging"'
+          curl --fail --silent --show-error "$UPDATE_URL/v1/electron-updater/windows/x64/beta.yml" > previous-feed.yml
+          check() {
+            curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" --data-urlencode application=business-suite --data-urlencode "version=$1" --data-urlencode channel=beta --data-urlencode "os=$2" --data-urlencode "arch=$3"
+          }
+          # Do not overwrite a different release or publish an older version.
+          for target in windows:x64 macos:x64 macos:arm64; do
+            os="${target%:*}"
+            arch="${target#*:}"
+            ext=pkg
+            if [[ "$os" == windows ]]; then ext=exe; fi
+            file="verified/$os-$arch/YenkasaBusinessSuite-0.1.22-$arch.$ext"
+            sha=$(sha256sum "$file" | cut -d ' ' -f1)
+            check 0.1.21 "$os" "$arch" | jq -e --arg sha "$sha" '.update == null or (.update.manifest.version == "0.1.22" and .update.manifest.sha256 == $sha)'
+          done
+          for target in windows:x64 macos:x64 macos:arm64; do
+            os="${target%:*}"
+            arch="${target#*:}"
+            ext=pkg
+            if [[ "$os" == windows ]]; then ext=exe; fi
+            file="verified/$os-$arch/YenkasaBusinessSuite-0.1.22-$arch.$ext"
+            filename=$(basename "$file")
+            sha=$(sha256sum "$file" | cut -d ' ' -f1)
+            sha512=$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)
+            node scripts/publish.mjs "$file" business-suite '' 0.1.22 beta "$os" "$arch" ''
+            check 0.1.20 "$os" "$arch" | jq -e --arg os "$os" --arg arch "$arch" --arg filename "$filename" --arg sha "$sha" --arg sha512 "$sha512" --arg notes "$UPDATE_NOTES" '.update.manifest | .version == "0.1.22" and .environment == "staging" and .channel == "beta" and .os == $os and .arch == $arch and .filename == $filename and .sha256 == $sha and .sha512 == $sha512 and .notes == $notes'
+            if [[ "$os" == windows ]]; then
+              check 0.1.19 windows x64 | jq -e --arg sha512 "$sha512" '.update.manifest.version == "0.1.22" and .update.manifest.sha512 == $sha512'
+              curl --fail --silent --show-error "$UPDATE_URL/v1/electron-updater/windows/x64/beta.yml" > beta.yml
+              grep -F 'version: 0.1.22' beta.yml
+              grep -F "$filename" beta.yml
+              grep -F "$sha512" beta.yml
+            fi
+            check 0.1.21 "$os" "$arch" | jq -e --arg sha "$sha" '.update.manifest.version == "0.1.22" and .update.manifest.sha256 == $sha'
+            printf 'Published and verified staging beta v0.1.22 %s %s\n' "$os" "$arch" >> "$GITHUB_STEP_SUMMARY"
+          done
