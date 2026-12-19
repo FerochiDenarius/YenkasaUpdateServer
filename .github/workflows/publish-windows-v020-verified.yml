@@ -1,0 +1,102 @@
+name: Publish reviewed Windows v0.1.20 beta
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-windows-v020-verified.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: business-suite-windows-staging-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e0f3ed2a633b1280f4eae518c22825bff0ad0ce6
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify source run and retrieve exact signed Windows artifact
+        env:
+          GH_TOKEN: ${{ secrets.SUITE_ARTIFACT_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          repo=FerochiDenarius/YenkasaBusinessSuite
+          run=50421779871
+          commit=958d4e3a2b86dd9b5d17eddeaf5f6ecf31e9123b
+          artifact=17281403332
+          digest=329ac0b09cb0f70f6937ad3a9d631042c7bce555388b91152e491c22ac690691
+          gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$commit" '.head_sha == $sha and .head_branch == "dev/school-fees-v0.1.20" and .head_repository.full_name == "FerochiDenarius/YenkasaBusinessSuite" and .path == ".github/workflows/build-v020-installers.yml" and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" | jq -e '[.jobs[] | select(.id == 155573611897 and .name == "windows-x64" and .conclusion == "success" and any(.steps[]; .name == "Sign and verify Windows staging packages" and .conclusion == "success") and any(.steps[]; .name == "Generate Windows SHA512 checksums" and .conclusion == "success"))] | length == 1'
+          gh api "repos/$repo/actions/runs/50421779870" | jq -e --arg sha "$commit" '.head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$repo/actions/artifacts/$artifact" | jq -e --arg sha "$commit" --arg digest "sha256:$digest" '.name == "Yenkasa-v0.1.20-Windows-x64" and .digest == $digest and (.expired | not) and .workflow_run.head_sha == $sha and .workflow_run.id == 50421779871'
+          gh api "repos/$repo/actions/artifacts/$artifact/zip" > windows.zip
+          printf '%s  %s\n' "$digest" windows.zip | sha256sum --check --strict
+          python3 - <<'PY'
+          import stat, zipfile, hashlib
+          from pathlib import Path
+          names = {"YenkasaBusinessSuite-0.1.20-x64.exe", "YenkasaBusinessSuite-StagingUpgrade-0.1.13-to-0.1.20-x64.exe"}
+          expected = names | {"SHA256SUMS.txt", "SHA512SUMS.txt"}
+          dest = Path("verified")
+          dest.mkdir()
+          with zipfile.ZipFile("windows.zip") as archive:
+              entries = archive.infolist()
+              if len(entries) != len(expected) or {e.filename for e in entries} != expected:
+                  raise SystemExit("Unexpected artifact contents")
+              for entry in entries:
+                  if entry.is_dir() or stat.S_ISLNK(entry.external_attr >> 16):
+                      raise SystemExit("Unexpected archive entry type")
+                  archive.extract(entry, dest)
+          for algo in ("sha256", "sha512"):
+              lines = (dest / (algo.upper() + "SUMS.txt")).read_text().splitlines()
+              checksums = {}
+              for line in lines:
+                  digest, name = line.split(maxsplit=1)
+                  if name not in names or name in checksums:
+                      raise SystemExit("Unexpected checksum entry")
+                  checksums[name] = digest.lower()
+              if set(checksums) != names:
+                  raise SystemExit("Missing checksum")
+              for name in names:
+                  with (dest / name).open("rb") as f:
+                      actual = hashlib.file_digest(f, algo).hexdigest()
+                  if actual != checksums[name]:
+                      raise SystemExit("Installer checksum mismatch")
+                  print(algo, actual, name)
+          PY
+      - name: Publish signed standalone NSIS installer to staging beta
+        env:
+          UPDATE_URL: https://yenkasa-update-server-staging.enkasa-ontrol-enter.workers.dev
+          UPDATE_ENVIRONMENT: staging
+          UPDATE_SIGNING_KEY_ID: yenkasa-staging-2026-12-r2
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+          UPDATE_PUBLISH_TOKEN: ${{ secrets.UPDATE_PUBLISH_TOKEN }}
+          UPDATE_NOTES: "Academic reports and configurable assessments; improved school fee synchronization and missing student recovery; live sync progress and dark mode; strengthened teacher permissions; 128 Python tests passed."
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error "$UPDATE_URL/health" | jq -e '.ok == true and .environment == "staging"'
+          file=verified/YenkasaBusinessSuite-0.1.20-x64.exe
+          sha=$(sha256sum "$file" | cut -d ' ' -f1)
+          sha512=$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)
+          # Require the existing Electron feed to be healthy before changing the beta channel.
+          curl --fail --silent --show-error "$UPDATE_URL/v1/electron-updater/windows/x64/beta.yml" > previous-feed.yml
+          node scripts/publish.mjs "$file" business-suite '' 0.1.20 beta windows x64 ''
+          curl --fail --silent --show-error --get "$UPDATE_URL/v1/check" \
+            --data-urlencode application=business-suite --data-urlencode version=0.1.13 \
+            --data-urlencode channel=beta --data-urlencode os=windows --data-urlencode arch=x64 |
+            jq -e --arg sha "$sha" --arg sha512 "$sha512" --arg notes "$UPDATE_NOTES" '.update.manifest | .version == "0.1.20" and .environment == "staging" and .channel == "beta" and .os == "windows" and .arch == "x64" and .filename == "YenkasaBusinessSuite-0.1.20-x64.exe" and .sha256 == $sha and .sha512 == $sha512 and .notes == $notes'
+          curl --fail --silent --show-error "$UPDATE_URL/v1/electron-updater/windows/x64/beta.yml" > beta.yml
+          grep -F 'version: 0.1.20' beta.yml
+          grep -F 'YenkasaBusinessSuite-0.1.20-x64.exe' beta.yml
+          grep -F "$sha512" beta.yml
+          printf 'Windows v0.1.20 published to staging beta; signed manifest and Electron feed verified.\n' >> "$GITHUB_STEP_SUMMARY"
